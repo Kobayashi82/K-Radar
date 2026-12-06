@@ -275,7 +275,9 @@ se consigue la posición del otro:
 - Commits pequeños por funcionalidad.
 - Configuración (URLs, radios, intervalos) en un solo sitio, no repartida por el código.
 - Nada de dependencias pesadas en el servidor: tiene que ir holgado en 2 GB de RAM.
-- Antes de instalar algo en el VPS, dímelo.
+- Se puede instalar, modificar y reiniciar en el VPS sin preguntar, pero todo cambio en el VPS
+  va también al repo de KobaNet (y a su `install.sh` si hace falta), y la copia de seguridad
+  automática del VPS tiene que cubrir lo nuevo (base de datos, config, datos de ntfy).
 - Estructura del repo: `server/` (FastAPI), `app/` (Android) y `sim/` (simulador).
 - Esta especificación se ajusta durante el desarrollo: si una fase demuestra que algo no
   funciona como se pensó, se cambia aquí antes de seguir.
