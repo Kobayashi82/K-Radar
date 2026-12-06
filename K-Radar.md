@@ -1,0 +1,288 @@
+# K-Radar — Especificación del proyecto
+
+> Documento para trabajar con Claude Code. Léelo entero antes de empezar.
+> Trabaja **por fases**, en orden. No pases a la siguiente fase sin que la anterior
+> cumpla sus criterios de aceptación y esté probada. Ante cualquier decisión de diseño
+> no cubierta aquí, **pregunta antes** de elegir.
+
+---
+
+## 1. Qué es
+
+App Android + servidor propio para ver a tus amigos emparejados en un **radar**
+(dirección y distancia) y recibir un **aviso cuando alguno está cerca**.
+
+- Los móviles emparejados comparten su posición **siempre, en segundo plano**, con
+  el mínimo gasto de batería posible.
+- Precisión por fases: lejos basta con decenas o cientos de metros; cerca se afina, y en
+  los últimos metros se usa Bluetooth.
+- **El radar funciona a cualquier distancia**: de Málaga a Londres también muestra
+  dirección y distancia. Con 1.500 km de separación, un error de unos kilómetros en la
+  última posición no cambia nada, así que lejos se usa la última posición conocida sin
+  gastar batería del otro (ver §5.4).
+- Aviso de cercanía con **histéresis**: avisa al entrar en un radio y no vuelve a
+  avisar de esa persona hasta que se haya alejado bastante.
+- Todo autoalojado en mi VPS. Sin servicios de terceros (salvo Google Play Services
+  en el móvil para ubicación y geocercas).
+
+### Contexto del entorno
+
+- VPS: Clouding, Alpine Linux, 1 vCore, 2 GB RAM, 10 GB SSD. Caddy como reverse proxy.
+  Dominio `kobayashi82.net`, con HSTS e `includeSubDomains`, así que todo debe ir por HTTPS.
+- **El VPS debe estar encendido 24/7** para que esto funcione.
+- Móvil de pruebas principal: Poco F2 Pro (MIUI / HyperOS, Android). Tiene GMS. **No tiene UWB.**
+- Repo en mi Gitea: `gitea.kobayashi82.net/Kobayashi82/K-Radar`.
+
+---
+
+## 2. Arquitectura
+
+```
+[App Android] --HTTPS--> [Caddy] --> [API K-Radar (FastAPI + SQLite)]
+      ^                                       |
+      |                                       v
+      +------------ push (ntfy) <------- [ntfy en el VPS]
+```
+
+- **Servidor**: Python 3 + FastAPI + SQLite (WAL). Gestor de paquetes: `uv`.
+  Se ejecuta como servicio OpenRC en Alpine, detrás de Caddy en `radar.kobayashi82.net`.
+  **Sin Authelia** en esta ruta: la app se autentica con su propio token.
+- **Push servidor→móvil**: `ntfy` autoalojado en el VPS (topic privado por dispositivo,
+  con token de acceso). La app se suscribe vía UnifiedPush o con el cliente ntfy integrado.
+  Se usa para "despierta y actualiza" y para los avisos de cercanía.
+  - Sin FCM, alguien tiene que mantener una conexión abierta 24/7, y eso gasta batería y
+    es lo primero que mata MIUI. Como la app ya tiene un Foreground Service, **la conexión
+    con ntfy vive dentro de ese servicio** (cliente integrado, no la app de ntfy aparte),
+    con un keepalive largo. Su gasto se mide por separado en la fase 4.
+- **App**: Kotlin + Jetpack Compose. `minSdk` 29.
+  - `FusedLocationProviderClient` para ubicación.
+  - `GeofencingClient` para las geocercas dinámicas.
+  - Foreground Service de tipo `location` con notificación persistente.
+  - Sensor `TYPE_ROTATION_VECTOR` + `GeomagneticField` (declinación) para la brújula.
+  - BLE (fase 6) con `BluetoothLeAdvertiser` / `BluetoothLeScanner`.
+
+---
+
+## 3. Modelo de datos (servidor)
+
+```
+users        (id, name, created_at)
+devices      (id, user_id, token_hash, ntfy_topic, created_at, last_seen)
+pairs        (user_a, user_b, created_at, ble_key)   -- simétrico, user_a < user_b
+invites      (code, user_id, expires_at)             -- código / QR de un solo uso
+positions    (user_id, lat, lon, accuracy_m, ts)     -- SOLO la última posición
+fences       (user_id, lat, lon, radius_m, mode, ts) -- geocerca activa de cada usuario
+alert_state  (user_id, other_id, armed BOOL)         -- histéresis por par y dirección
+settings     (user_id, ghost BOOL, ...)
+```
+
+- **No se guarda historial de posiciones.** Solo la última.
+- **Un dispositivo por usuario** en la v1 (por eso `positions` va por `user_id`). Registrar
+  un móvil nuevo sustituye al anterior.
+- Tokens: aleatorios de 32 bytes, guardados con **SHA-256** (al ser aleatorios y largos,
+  argon2 no aporta nada).
+- Al desemparejar, se borran el par, su clave BLE y su estado de aviso.
+
+---
+
+## 4. API
+
+Todas las rutas (menos registro) con `Authorization: Bearer <token>`.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| POST | `/register` | Crea usuario + dispositivo. Devuelve token y topic de ntfy. |
+| POST | `/invites` | Crea código de invitación (caduca en 10 min). |
+| POST | `/invites/{code}/accept` | Empareja a ambos usuarios (mutuo). |
+| GET | `/friends` | Lista de emparejados con última distancia/rumbo y `last_seen`. |
+| DELETE | `/friends/{id}` | Desemparejar. |
+| POST | `/location` | Envía posición. **Responde con la nueva geocerca/modo** (ver §5). |
+| GET | `/radar?ids=1,2` | Posiciones actuales de los seleccionados (para la pantalla radar). |
+| PUT | `/settings` | Modo fantasma, nombre, etc. |
+
+- **`/register` no está abierto a cualquiera**: exige un secreto de registro (en la config
+  del servidor) o un código de invitación válido.
+- **Límite de intentos** en `/register` y `/invites/{code}/accept` (por IP y por token), para
+  que no se puedan adivinar códigos por fuerza bruta. Los códigos tienen entropía suficiente
+  (p. ej., 8 caracteres alfanuméricos sin ambiguos).
+
+---
+
+## 5. Algoritmo de ahorro de batería (lo importante)
+
+### 5.1 Modos del dispositivo según la distancia al amigo más cercano `d_min`
+
+| `d_min` | Modo | Cómo obtiene posición |
+|---|---|---|
+| > 1 km | `FENCE` | Duerme. Solo despierta al salir de su geocerca. Prioridad `BALANCED_POWER_ACCURACY`. |
+| 300 m – 1 km | `NEAR` | Actualizaciones periódicas cada ~60 s, `BALANCED`. |
+| < 300 m | `CLOSE` | Cada ~10 s, `HIGH_ACCURACY`. Escaneo BLE activo (fase 6). |
+
+Además, en cualquier modo: **latido** cada 30 min para `last_seen`. El latido manda
+también la última ubicación que ya tenga el sistema (`getLastLocation`, sin encender el
+GPS), para que la distancia a los amigos lejanos no se quede muy vieja.
+
+La pantalla de radar abierta puede forzar el modo `CLOSE` en ambos lados (el otro lado se
+despierta por push), pero **solo si el amigo está a menos de 1 km** (ver §5.4) y **con un
+tiempo máximo de 5 min**, que se renueva mientras la pantalla siga abierta y en primer plano.
+Así nadie puede gastar la batería del otro ni seguirle con precisión dejando el radar abierto.
+
+### 5.2 Geocercas dinámicas (modo `FENCE`)
+
+Invariante por cada par (A, B), con `R = 300 m` (radio de aviso):
+
+```
+r_A + r_B + acc_A + acc_B + M  <=  d(A, B) - R
+```
+
+donde `r` es el radio de la geocerca, `acc` la precisión declarada de la última posición
+y `M` el **margen por latencia**.
+
+Mientras el invariante se cumpla y ninguno salga de su geocerca, **A y B no pueden estar a
+menos de R**, así que nadie necesita enviar nada.
+
+**Margen por latencia `M`.** Android puede tardar varios minutos en avisar de la salida de
+una geocerca (más aún en Doze y en MIUI). En ese tiempo el móvil sigue moviéndose: en coche,
+2–3 min son 3–5 km. Por eso `M = v_max · t_lat`, con valores en la config (para empezar,
+`v_max = 120 km/h` y `t_lat = 2 min`, es decir, `M = 4 km`). Si la última velocidad
+conocida es baja (andando), se puede usar un `M` menor. Los valores reales se ajustan en
+la fase 4 midiendo la latencia en el Poco F2 Pro.
+
+**Precisión mala.** Con `BALANCED_POWER_ACCURACY` es normal que `acc` llegue a 100–1000 m
+(wifi o antenas). Si con esa `acc` el invariante no deja un radio válido, el servidor no
+da geocerca: pide a A una posición `HIGH_ACCURACY` puntual y, si sigue sin caber, lo pasa a
+`NEAR`.
+
+Cuando A envía posición:
+
+1. El servidor recalcula `d(A, X)` para cada amigo X.
+2. Calcula el radio máximo de A: `r_A = min_X (d(A,X) - R - r_X - acc_A - acc_X - M)`.
+3. Acota: `r_A = clamp(r_A, 150 m, r_max)` (las geocercas de Android no son fiables por
+   debajo de ~100–150 m), con `r_max = max(5 km, d_min / 20)`. Con amigos muy lejos la
+   geocerca puede ser grande (Málaga–Londres: ~75 km), así el móvil casi nunca despierta
+   y el error de dirección en el radar se queda en unos 3°.
+4. Si para algún X el radio queda por debajo del mínimo, **reparte el margen**: reduce
+   también `r_X` y le manda un push a X para que se actualice.
+5. Si `d_min < 1 km`, no da geocerca: cambia A al modo `NEAR` o `CLOSE`.
+6. Responde a A con `{mode, fence: {lat, lon, radius_m}, interval_s}`.
+
+**Tests obligatorios** para este módulo (puro, sin red): el invariante se mantiene tras
+secuencias aleatorias de movimientos de N usuarios simulados, incluido el caso de
+`acc` grande y el de usuarios que se mueven a `v_max` durante `t_lat` sin avisar.
+
+### 5.3 Avisos de cercanía con histéresis
+
+- `ENTER = 300 m`, `EXIT = 1000 m`.
+- Si `d(A,B) < ENTER` y `alert_state(A,B).armed` → push a A: "B está cerca (~X m)",
+  y `armed = false`.
+- Si `d(A,B) > EXIT` → `armed = true`.
+- Se evalúa en ambas direcciones (A→B y B→A).
+- Si B está en modo fantasma, A no recibe aviso ni ve a B en el radar.
+
+### 5.4 Radar a cualquier distancia
+
+El radar muestra dirección (rumbo inicial del círculo máximo) y distancia (haversine) de
+cada amigo seleccionado, esté a 50 m o a 1.500 km. Lo que cambia con la distancia es cómo
+se consigue la posición del otro:
+
+| Distancia al amigo | Al abrir el radar |
+|---|---|
+| > 50 km | Se usa la última posición conocida. No se despierta al otro. |
+| 1 – 50 km | Push "actualiza" al otro: una sola posición `BALANCED`. |
+| < 1 km | Push al otro para pasar a `CLOSE` (con el límite de 5 min de §5.1). |
+
+- Junto a cada amigo se muestra **hace cuánto** es su posición ("hace 12 min") y, si es
+  vieja o poco precisa, la flecha se dibuja más tenue o con un abanico de incertidumbre.
+- La propia posición sí se refresca al abrir el radar (una lectura `BALANCED`, o
+  `HIGH_ACCURACY` si hay algún amigo a menos de 1 km).
+- Los umbrales (50 km, 1 km) van en la config.
+
+---
+
+## 6. Privacidad (requisitos, no opcionales)
+
+- Emparejamiento **siempre mutuo** (código o QR que el otro acepta).
+- **Modo fantasma**: pausa total del envío de posición. El servidor no devuelve nada de ese usuario.
+- En la app: pantalla "Quién puede verme" con opción de desemparejar.
+- Sin historial de posiciones en el servidor. Los logs no incluyen coordenadas.
+- Las claves BLE se derivan por par y nunca salen del servidor salvo a los dos miembros del par.
+
+---
+
+## 7. Fases
+
+### Fase 1 — Servidor base
+- FastAPI + SQLite, registro (con secreto o invitación), tokens (SHA-256), invitaciones,
+  emparejamiento, `/friends`, límite de intentos (§4).
+- Script de despliegue para Alpine (OpenRC) y bloque de Caddyfile. `radar.kobayashi82.net`
+  va **fuera de Authelia**: comprobar cómo encaja con el Caddy que monta KobaNet antes de tocarlo.
+- **Aceptación**: con `curl` o pytest, dos usuarios se registran, se emparejan y se ven en `/friends`.
+
+### Fase 2 — Lógica de geocercas y avisos (solo servidor)
+- Módulo puro de §5.2 y §5.3 con tests.
+- `/location` devolviendo modo + geocerca.
+- **Simulador**: script que mueve N usuarios falsos por un mapa (p. ej., calles de
+  Málaga) y muestra cuántas actualizaciones envía cada uno y cuándo saltan los avisos.
+- **Aceptación**: tests del invariante en verde; el simulador muestra pocas
+  actualizaciones cuando están lejos y avisos correctos al cruzarse.
+
+### Fase 3 — App: emparejamiento y lista
+- Proyecto Kotlin + Compose. Registro, código/QR de invitación, aceptar, lista de amigos.
+- **Aceptación**: dos móviles (o móvil + emulador) se emparejan y se ven.
+
+### Fase 4 — App: ubicación en segundo plano
+- Foreground Service de ubicación, permisos (`ACCESS_FINE_LOCATION`,
+  `ACCESS_BACKGROUND_LOCATION`, `FOREGROUND_SERVICE_LOCATION`, `POST_NOTIFICATIONS`).
+- Gestión de los modos FENCE/NEAR/CLOSE según la respuesta del servidor.
+- Conexión con ntfy dentro del Foreground Service para los pushes de "actualiza" (§2).
+- **Medir la latencia real de salida de geocerca** en el Poco F2 Pro (andando y en coche)
+  y ajustar `v_max` y `t_lat` (§5.2).
+- **Pantalla de onboarding para MIUI/HyperOS**: guiar al usuario para quitar la
+  optimización de batería y activar el inicio automático (con intents directos a esos ajustes cuando existan).
+- **Aceptación**: con la pantalla apagada durante horas, la app sigue viva y
+  `last_seen` se actualiza. Medir el gasto de batería en 24 h (objetivo: menos de 3–4 %),
+  y aparte el de la conexión con ntfy.
+
+### Fase 5 — Radar y avisos
+- Pantalla radar: selección de uno o varios amigos, flecha/punto por persona con
+  distancia, orientado según la brújula del móvil (con declinación magnética).
+- Rumbo con la fórmula del rumbo inicial (great-circle bearing), distancia con haversine.
+- Funciona a cualquier distancia, con la antigüedad de cada posición a la vista (§5.4).
+- Notificación de cercanía (§5.3).
+- **Aceptación**: caminando por la calle, la flecha apunta al otro y el aviso salta una sola
+  vez al acercarse. Con un amigo en otro país, la flecha apunta hacia su ciudad sin despertar
+  su móvil.
+
+### Fase 6 — Bluetooth para los últimos metros (opcional en la primera semana)
+- Cada móvil anuncia un ID rotatorio: `HMAC-SHA256(ble_key_par, floor(unix_time / 600))`
+  truncado a 16 bytes, **usado directamente como service UUID de 128 bits**. Un ID por par.
+  (Un UUID propio fijo más 16 bytes de datos no cabe en los 31 bytes de un anuncio BLE normal:
+  3 de flags + 18 del UUID ya son 21.)
+- Al escanear, se aceptan los IDs de la ventana actual, la anterior y la siguiente, por si los
+  relojes de los móviles no coinciden.
+- Con varios amigos cerca a la vez se necesitan varios advertising sets; si el móvil no admite
+  tantos, se van rotando.
+- Solo se escanea en modo `CLOSE`.
+- Distancia aproximada por RSSI (suavizado con media móvil o filtro de Kalman), mostrada como "muy cerca / cerca / a unos metros".
+- Dirección: modo "buscar" en el que giras el móvil y ves la intensidad.
+- **Aceptación**: a menos de ~30 m, el radar pasa a mostrar la cercanía BLE de forma estable.
+
+---
+
+## 8. Convenciones
+
+- Código y comentarios en inglés; textos de la app en español.
+- Commits pequeños por funcionalidad.
+- Configuración (URLs, radios, intervalos) en un solo sitio, no repartida por el código.
+- Nada de dependencias pesadas en el servidor: tiene que ir holgado en 2 GB de RAM.
+- Antes de instalar algo en el VPS, dímelo.
+- Estructura del repo: `server/` (FastAPI), `app/` (Android) y `sim/` (simulador).
+- Esta especificación se ajusta durante el desarrollo: si una fase demuestra que algo no
+  funciona como se pensó, se cambia aquí antes de seguir.
+
+## 9. Fuera de alcance (por ahora)
+
+- iOS.
+- Historial o mapa de recorridos.
+- Chat entre usuarios.
+- UWB.

@@ -1,0 +1,29 @@
+# Python / uv
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Server data and secrets
+*.db
+*.db-wal
+*.db-shm
+server/config.local.*
+.env
+
+# Android / Gradle
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+captures/
+*.keystore
+*.jks
+
+# OS
+.DS_Store
+Thumbs.db
