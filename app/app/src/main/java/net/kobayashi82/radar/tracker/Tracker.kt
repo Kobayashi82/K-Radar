@@ -34,6 +34,7 @@ import net.kobayashi82.radar.Geo
 import net.kobayashi82.radar.LocationResult
 import net.kobayashi82.radar.Locator
 import net.kobayashi82.radar.Store
+import net.kobayashi82.radar.ble.Ble
 import org.json.JSONObject
 
 /**
@@ -109,6 +110,7 @@ object Tracker {
 
     internal fun serviceStarted() {
         _status.update { it.copy(running = true) }
+        Ble.init(app, scope)
         if (push == null) {
             push = PushClient(
                 scope,
@@ -215,6 +217,9 @@ object Tracker {
                 }
             }
         }
+        // -- The last metres: Bluetooth only when someone is near (CLOSE) or a radar is open on them (phase 6)
+        Ble.init(app, scope)
+        Ble.setActive(r.mode == "CLOSE" || boost, api)
         scheduleHeartbeat()
         Notifications.updateService(app, serviceText())
     }
@@ -308,6 +313,7 @@ object Tracker {
         removeUpdates()
         removeFence()
         cancelHeartbeat()
+        Ble.setActive(false, api)
         last = null
     }
 

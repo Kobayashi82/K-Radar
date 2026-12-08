@@ -10,11 +10,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import net.kobayashi82.radar.ble.Ble
 import net.kobayashi82.radar.tracker.Tracker
 import net.kobayashi82.radar.update.Release
 import net.kobayashi82.radar.update.Updater
 
-enum class Screen { Main, Settings, Radar, Setup, Diagnostics }
+enum class Screen { Main, Settings, Radar, Setup, Diagnostics, Find }
 
 /** This phone's last fix (also used by the radar, fresher than what the server has). */
 data class Fix(val lat: Double, val lon: Double, val accuracyM: Double, val at: Long)
@@ -38,6 +39,11 @@ data class UiState(
     val radarIds: Set<Long> = emptySet(),
     val radarFriends: List<FriendPosition> = emptyList(),
     val tracker: Tracker.Status = Tracker.Status(),
+    /** Friends heard over Bluetooth now, and how Bluetooth is doing (phase 6). */
+    val ble: Map<Long, Ble.Reading> = emptyMap(),
+    val bleState: Ble.State = Ble.State(),
+    /** «Buscar»: the friend being looked for. */
+    val findId: Long? = null,
     /** A message for the snackbar, shown once. */
     val message: String? = null,
 )
@@ -53,6 +59,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         Tracker.init(app)
+        viewModelScope.launch { Ble.readings.collect { r -> _ui.update { it.copy(ble = r) } } }
+        viewModelScope.launch { Ble.state.collect { s -> _ui.update { it.copy(bleState = s) } } }
         viewModelScope.launch {
             var lastSent: Long? = null
             Tracker.status.collect { t ->
@@ -154,8 +162,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun go(screen: Screen) {
-        if (screen != Screen.Radar) stopRadar()
+        if (screen != Screen.Radar && screen != Screen.Find) stopRadar()
         _ui.update { it.copy(screen = screen) }
+    }
+
+    /** «Buscar» a friend heard over Bluetooth: turn around and watch the signal. */
+    fun openFind(friendId: Long) {
+        _ui.update { it.copy(screen = Screen.Find, findId = friendId) }
+        startRadar()
     }
 
     // ── radar (K-Radar.md §5.4) ─────────────────────────────────────
@@ -173,7 +187,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startRadar() {
-        if (_ui.value.screen != Screen.Radar || radarPolling?.isActive == true) return
+        if (_ui.value.screen != Screen.Radar && _ui.value.screen != Screen.Find) return
+        Ble.setFast(true)
+        if (radarPolling?.isActive == true) return
         radarPolling = viewModelScope.launch {
             var openSent = 0L
             while (true) {
@@ -194,6 +210,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopRadar() {
+        Ble.setFast(false)
         radarPolling?.cancel()
         radarPolling = null
     }

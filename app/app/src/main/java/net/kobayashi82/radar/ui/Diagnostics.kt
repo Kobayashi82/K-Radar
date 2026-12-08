@@ -61,6 +61,14 @@ fun DiagnosticsScreen(vm: AppViewModel, ui: UiState) {
         "Push (ntfy)" to if (s.pushConnected) "conectado" else "desconectado",
         "Modo radar" to if (s.boostUntil > System.currentTimeMillis()) "sí" else "no",
         "Estado" to Tracker.serviceText(),
+        "Bluetooth" to with(ui.bleState) {
+            when {
+                problem != null -> problem
+                !on -> "apagado (solo a menos de 300 m o con el radar abierto)"
+                else -> "anunciando $advertising" + (if (rotating) " (por turnos)" else "") + ", " +
+                    (if (scanning) "buscando" else "sin buscar") + (if (fast) " rápido" else "") + " · oídos: ${ui.ble.size}"
+            }
+        },
     )
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,

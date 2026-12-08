@@ -74,6 +74,9 @@ import net.kobayashi82.radar.FriendPosition
 import net.kobayashi82.radar.Geo
 import net.kobayashi82.radar.Screen
 import net.kobayashi82.radar.UiState
+import net.kobayashi82.radar.ble.Ble
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.log10
@@ -101,16 +104,20 @@ private data class Mark(
     /** Half the angle the direction may be off by, from both accuracies (90 = no idea). */
     val spreadDeg: Double,
     val ageS: Long,
+    /** Heard over Bluetooth now (phase 6): how near, without a direction. */
+    val ble: Ble.Reading? = null,
 ) {
+    /** Near enough that Bluetooth says more than GPS. */
+    val byBluetooth get() = ble != null && (directionUnknown || distance < 80)
     val stale get() = ageS > Config.RADAR_STALE_S
     val directionUnknown get() = spreadDeg >= 60
 }
 
-private fun marks(me: Fix, friends: List<FriendPosition>, colorOf: (Long) -> Color, nowS: Long): List<Mark> = friends.map { f ->
+private fun marks(me: Fix, friends: List<FriendPosition>, colorOf: (Long) -> Color, nowS: Long, ble: Map<Long, Ble.Reading>): List<Mark> = friends.map { f ->
     val d = Geo.distanceM(me.lat, me.lon, f.lat, f.lon)
     val uncertainty = me.accuracyM + f.accuracyM
     val spread = if (d <= uncertainty) 90.0 else Math.toDegrees(asin(min(1.0, uncertainty / d)))
-    Mark(f, colorOf(f.id), d, Geo.bearingDeg(me.lat, me.lon, f.lat, f.lon), spread, (nowS - f.ts).coerceAtLeast(0))
+    Mark(f, colorOf(f.id), d, Geo.bearingDeg(me.lat, me.lon, f.lat, f.lon), spread, (nowS - f.ts).coerceAtLeast(0), ble[f.id])
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -136,7 +143,7 @@ fun RadarScreen(vm: AppViewModel, ui: UiState) {
     val allFriends = ui.friends
     val colorOf = { id: Long -> FRIEND_COLORS[(allFriends.indexOfFirst { it.id == id }.coerceAtLeast(0)) % FRIEND_COLORS.size] }
     val shown = if (ui.radarIds.isEmpty()) ui.radarFriends else ui.radarFriends.filter { it.id in ui.radarIds }
-    val list = if (fix == null) emptyList() else marks(fix, shown, colorOf, nowS)
+    val list = if (fix == null) emptyList() else marks(fix, shown, colorOf, nowS, ui.ble)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -178,11 +185,14 @@ fun RadarScreen(vm: AppViewModel, ui: UiState) {
 
             HeadingReadout(heading?.degrees)
             RadarDial(list, heading?.degrees, Modifier.fillMaxWidth().aspectRatio(1f))
-            if (list.size == 1) BigReadout(list[0], heading?.degrees)
+            if (list.size == 1) BigReadout(list[0], heading?.degrees) { vm.openFind(list[0].friend.id) }
 
             Spacer(Modifier.height(8.dp))
+            val someoneNear = list.any { it.distance < 300 }
             val notice = when {
                 fix == null -> "Buscando tu ubicación…"
+                someoneNear && ui.bleState.problem != null && ui.ble.isEmpty() ->
+                    "Para afinar en los últimos metros: ${ui.bleState.problem.lowercase()}"
                 !compass.available -> "Este móvil no tiene brújula: el norte está arriba"
                 heading?.unreliable == true -> "Calibra la brújula: mueve el móvil dibujando un ocho"
                 else -> "Sostén el móvil plano, con la parte de arriba hacia delante"
@@ -196,7 +206,7 @@ fun RadarScreen(vm: AppViewModel, ui: UiState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            list.sortedBy { it.distance }.forEach { m -> MarkRow(m, heading?.degrees) }
+            list.sortedBy { it.distance }.forEach { m -> MarkRow(m, heading?.degrees) { vm.openFind(m.friend.id) } }
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -219,7 +229,18 @@ private fun HeadingReadout(heading: Float?) {
 
 /** One friend on the radar: their distance huge, and an arrow that points at them. */
 @Composable
-private fun BigReadout(m: Mark, heading: Float?) {
+private fun BigReadout(m: Mark, heading: Float?, onFind: () -> Unit) {
+    if (m.byBluetooth) {
+        val ble = m.ble!!
+        Column(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(ble.label, fontSize = 40.sp, fontWeight = FontWeight.Bold, color = m.color, lineHeight = 42.sp)
+            Text("${m.friend.name} · unos ${ble.metres.toInt()} m por Bluetooth", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            Button(onClick = onFind) { Text("Buscar") }
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         if (!m.directionUnknown && heading != null) {
             val turn by animateFloatAsState((m.bearing - heading).toFloat(), label = "arrow")
@@ -237,18 +258,22 @@ private fun BigReadout(m: Mark, heading: Float?) {
 }
 
 @Composable
-private fun MarkRow(m: Mark, heading: Float?) {
+private fun MarkRow(m: Mark, heading: Float?, onFind: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(12.dp).background(m.color.copy(alpha = if (m.stale) 0.4f else 1f), CircleShape))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(m.friend.name, style = MaterialTheme.typography.titleMedium)
             val where = when {
+                m.byBluetooth -> "Bluetooth: ${m.ble!!.label.lowercase()} (unos ${m.ble.metres.toInt()} m)"
                 m.directionUnknown -> "Muy cerca: el GPS no da la dirección (±${(m.friend.accuracyM).toInt()} m)"
                 heading != null -> relativeDirection(m.bearing - heading)
                 else -> "Hacia el ${compassPoint(m.bearing)}"
             }
             Text(where, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (m.ble != null) {
+            TextButton(onClick = onFind) { Text("Buscar") }
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(formatDistance(m.distance), style = MaterialTheme.typography.titleMedium, color = m.color)
@@ -374,6 +399,19 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, modifier: Modifier) {
             val alpha = if (m.stale) 0.4f else 1f
             val angle = m.bearing - up
             val r = radius * scale(m.distance)
+            if (m.byBluetooth) {
+                // -- Heard over Bluetooth: how near, no direction. A pulsing ring around me at that distance.
+                val rr = (radius * scale(m.ble!!.metres)).coerceAtLeast(16.dp.toPx())
+                drawCircle(m.color.copy(alpha = 0.10f), rr, c)
+                drawCircle(m.color.copy(alpha = 0.35f * (1 - pulse)), rr + 10.dp.toPx() * pulse, c, style = Stroke(2.dp.toPx()))
+                drawCircle(m.color, rr, c, style = Stroke(2.5.dp.toPx()))
+                val t = text.measure("${m.friend.name} · ${m.ble.label.lowercase()}", TextStyle(color = onBg, fontSize = 11.sp, fontWeight = FontWeight.Medium))
+                val box = Rect(Offset(c.x - t.size.width / 2f - 7.dp.toPx(), c.y + rr + 4.dp.toPx()), Size(t.size.width + 14.dp.toPx(), t.size.height + 6.dp.toPx()))
+                drawRoundRect(bg.copy(alpha = 0.85f), box.topLeft, box.size, CornerRadius(box.height / 2))
+                drawRoundRect(m.color.copy(alpha = 0.7f), box.topLeft, box.size, CornerRadius(box.height / 2), style = Stroke(1.dp.toPx()))
+                drawText(t, topLeft = Offset(box.left + 7.dp.toPx(), box.top + 3.dp.toPx()))
+                return@forEach
+            }
             if (m.directionUnknown) {
                 // -- Too close for a direction: a soft ring around me
                 val rr = r.coerceAtLeast(18.dp.toPx())

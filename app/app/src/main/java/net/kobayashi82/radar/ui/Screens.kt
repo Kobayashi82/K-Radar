@@ -99,6 +99,7 @@ fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () 
             ui.screen == Screen.Radar -> RadarScreen(vm, ui)
             ui.screen == Screen.Setup -> SetupScreen(vm)
             ui.screen == Screen.Diagnostics -> DiagnosticsScreen(vm, ui)
+            ui.screen == Screen.Find -> FindScreen(vm, ui)
             ui.screen == Screen.Settings -> SettingsScreen(vm, ui, update, onInstallUpdate)
             else -> MainScreen(vm, ui, update, onInstallUpdate, onAllowLocation)
         }

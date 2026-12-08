@@ -25,6 +25,7 @@ data class Friend(
     val accuracyM: Double?,
 )
 data class Settings(val userId: Long, val name: String, val ghost: Boolean)
+data class BleKey(val friendId: Long, val key: String)
 data class PushConfig(val url: String, val topic: String, val token: String)
 
 /** A friend's last position, for the radar (distance and direction are worked out on the phone). */
@@ -112,6 +113,12 @@ class Api(private val token: () -> String?) {
                 ProximityAlert(a.getLong("friend_id"), a.getString("name"), a.getDouble("distance_m"))
             },
         )
+    }
+
+    /** The Bluetooth key of each pair (phase 6). */
+    suspend fun bleKeys(): List<BleKey> {
+        val a = call("GET", "/ble-keys") as JSONArray
+        return (0 until a.length()).map { i -> a.getJSONObject(i).let { BleKey(it.getLong("friend_id"), it.getString("key")) } }
     }
 
     /** Where to listen for pushes (ntfy), or null if the server has none. */

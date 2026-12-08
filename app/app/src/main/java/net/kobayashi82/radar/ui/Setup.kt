@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import net.kobayashi82.radar.AppViewModel
 import net.kobayashi82.radar.Screen
 import net.kobayashi82.radar.Store
+import net.kobayashi82.radar.ble.Ble
 import net.kobayashi82.radar.tracker.Tracker
 
 /** The steps for K-Radar to keep working with the app closed (K-Radar.md phase 4), and whether each is done. */
@@ -72,8 +73,10 @@ object SetupSteps {
     fun notifications(c: Context) = Build.VERSION.SDK_INT < 33 || granted(c, Manifest.permission.POST_NOTIFICATIONS)
     fun battery(c: Context) = c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)
     fun xiaomi(c: Context) = !isXiaomi || Store(c).autostartDone
+    fun bluetooth(c: Context) = Ble.permitted(c)
 
-    fun pending(c: Context): Int = listOf(fine(c), background(c), notifications(c), battery(c), xiaomi(c)).count { !it }
+    fun pending(c: Context): Int =
+        listOf(fine(c), background(c), notifications(c), battery(c), xiaomi(c), bluetooth(c)).count { !it }
 }
 
 private fun appDetails(c: Context) =
@@ -119,6 +122,7 @@ fun SetupScreen(vm: AppViewModel) {
         if (!ok) context.startActivity(appDetails(context))
     }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+    val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh() }
 
     val store = remember { Store(context) }
 
@@ -199,6 +203,18 @@ fun SetupScreen(vm: AppViewModel) {
                             TextButton(onClick = { store.autostartDone = true; refresh() }) { Text("Ya está hecho") }
                         }
                     }
+                }
+            }
+            item(key = "bt$tick") {
+                Step(if (SetupSteps.isXiaomi) 6 else 5, "Bluetooth: dispositivos cercanos",
+                    "Para afinar en los últimos metros: tu móvil y el de tu amigo se reconocen por Bluetooth con un código " +
+                        "que cambia cada 10 minutos. Solo se usa cuando estáis a menos de 300 m.",
+                    SetupSteps.bluetooth(context)) {
+                    Button(onClick = {
+                        if (Build.VERSION.SDK_INT >= 31) {
+                            askBluetooth.launch(arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE))
+                        }
+                    }) { Text("Permitir") }
                 }
             }
             item(key = "status$tick") {

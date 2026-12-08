@@ -43,7 +43,13 @@ class MainActivity : ComponentActivity() {
                 val ui by vm.ui.collectAsState()
                 val update by Updater.state.collectAsState()
                 BackHandler(enabled = ui.registered && ui.screen != Screen.Main) {
-                    vm.go(if (ui.screen == Screen.Diagnostics) Screen.Settings else Screen.Main)
+                    vm.go(
+                        when (ui.screen) {
+                            Screen.Diagnostics -> Screen.Settings
+                            Screen.Find -> Screen.Radar
+                            else -> Screen.Main
+                        },
+                    )
                 }
                 App(vm, ui, update, onInstallUpdate = ::onInstallUpdate, onAllowLocation = ::askLocation)
             }
