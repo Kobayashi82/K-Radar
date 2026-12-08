@@ -97,6 +97,8 @@ fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () 
         when {
             !ui.registered -> RegisterScreen(ui.busy) { name, code -> vm.register(name, code) }
             ui.screen == Screen.Radar -> RadarScreen(vm, ui)
+            ui.screen == Screen.Setup -> SetupScreen(vm)
+            ui.screen == Screen.Diagnostics -> DiagnosticsScreen(vm, ui)
             ui.screen == Screen.Settings -> SettingsScreen(vm, ui, update, onInstallUpdate)
             else -> MainScreen(vm, ui, update, onInstallUpdate, onAllowLocation)
         }
@@ -191,7 +193,10 @@ private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onIns
             item { UpdateBanner(update, onInstallUpdate) }
             if (ui.settings?.ghost == true) item { GhostBanner { vm.setGhost(false) } }
             else if (ui.locationAllowed == false) item { LocationBanner(onAllowLocation) }
-            else item { LocationStatus(ui) }
+            else {
+                item { SetupBanner(ui) { vm.go(Screen.Setup) } }
+                item { LocationStatus(ui) }
+            }
             if (ui.busy && !ui.friendsLoaded) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if (ui.friendsLoaded && ui.friends.isEmpty()) {
                 item {
@@ -296,7 +301,31 @@ private fun LocationBanner(onAllow: () -> Unit) {
     }
 }
 
-/** One line: when this phone last sent its position (only while the app is open, for now). */
+/** «Faltan N pasos» for working with the app closed (Setup), while any is pending. */
+@Composable
+private fun SetupBanner(ui: UiState, onOpen: () -> Unit) {
+    val context = LocalContext.current
+    val pending = remember(ui.locationAllowed, ui.tracker.running, ui.sentAt) { SetupSteps.pending(context) }
+    if (pending == 0) return
+    Card(
+        onClick = onOpen,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Haz que funcione con la app cerrada")
+                Text(
+                    if (pending == 1) "Falta 1 paso" else "Faltan $pending pasos",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onOpen) { Text("Ver") }
+        }
+    }
+}
+
+/** One line: when this phone last sent its position and what the service is doing. */
 @Composable
 private fun LocationStatus(ui: UiState) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -308,7 +337,7 @@ private fun LocationStatus(ui: UiState) {
     }
     val text = when {
         ui.locationProblem != null -> ui.locationProblem
-        ui.sentAt != null -> "Compartiendo tu ubicación (enviada ${formatAgo(ui.sentAt / 1000, now)}) mientras la app está abierta"
+        ui.sentAt != null -> "Ubicación enviada ${formatAgo(ui.sentAt / 1000, now)} · ${net.kobayashi82.radar.tracker.Tracker.serviceText()}"
         else -> "Buscando tu ubicación…"
     }
     Text(
@@ -457,6 +486,22 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
                     title = f.name,
                     subtitle = "Emparejados ${formatAgo(f.pairedAt)}",
                     trailing = { TextButton(onClick = { removing = f }) { Text("Quitar") } },
+                )
+            }
+
+            item { Section("Funcionamiento") }
+            item {
+                SettingRow(
+                    title = "Con la app cerrada",
+                    subtitle = if (ui.tracker.running) "En marcha · ${net.kobayashi82.radar.tracker.Tracker.serviceText()}" else "Parado",
+                    trailing = { TextButton(onClick = { vm.go(Screen.Setup) }) { Text("Ajustar") } },
+                )
+            }
+            item {
+                SettingRow(
+                    title = "Diagnóstico",
+                    subtitle = "Qué hace K-Radar y cuándo (para medir batería y retrasos)",
+                    trailing = { TextButton(onClick = { vm.go(Screen.Diagnostics) }) { Text("Ver") } },
                 )
             }
 

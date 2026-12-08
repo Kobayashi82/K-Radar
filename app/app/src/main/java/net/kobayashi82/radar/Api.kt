@@ -25,12 +25,16 @@ data class Friend(
     val accuracyM: Double?,
 )
 data class Settings(val userId: Long, val name: String, val ghost: Boolean)
+data class PushConfig(val url: String, val topic: String, val token: String)
+
 /** A friend's last position, for the radar (distance and direction are worked out on the phone). */
 data class FriendPosition(val id: Long, val name: String, val lat: Double, val lon: Double, val accuracyM: Double, val ts: Long)
 data class ProximityAlert(val friendId: Long, val name: String, val distanceM: Double)
 /** The server's answer to a position: how to behave from now on (K-Radar.md §5) and the alerts for this phone. */
 data class LocationResult(
     val mode: String,
+    val fenceLat: Double?,
+    val fenceLon: Double?,
     val fenceRadiusM: Double?,
     val intervalS: Int,
     val highAccuracy: Boolean,
@@ -98,6 +102,8 @@ class Api(private val token: () -> String?) {
         val alerts = j.getJSONArray("alerts")
         return LocationResult(
             mode = j.getString("mode"),
+            fenceLat = j.optJSONObject("fence")?.getDouble("lat"),
+            fenceLon = j.optJSONObject("fence")?.getDouble("lon"),
             fenceRadiusM = j.optJSONObject("fence")?.getDouble("radius_m"),
             intervalS = j.getInt("interval_s"),
             highAccuracy = j.optBoolean("high_accuracy"),
@@ -106,6 +112,18 @@ class Api(private val token: () -> String?) {
                 ProximityAlert(a.getLong("friend_id"), a.getString("name"), a.getDouble("distance_m"))
             },
         )
+    }
+
+    /** Where to listen for pushes (ntfy), or null if the server has none. */
+    suspend fun pushConfig(): PushConfig? {
+        val j = call("GET", "/push") as? JSONObject ?: return null
+        return PushConfig(j.getString("url"), j.getString("topic"), j.getString("token"))
+    }
+
+    /** The radar is open on these friends: the server wakes them as needed (K-Radar.md §5.4). */
+    suspend fun radarOpen(ids: Collection<Long>) {
+        val body = JSONObject().put("ids", JSONArray(ids.toList()))
+        call("POST", "/radar/open", body)
     }
 
     suspend fun radar(ids: Collection<Long>): List<FriendPosition> {
@@ -136,7 +154,7 @@ class Api(private val token: () -> String?) {
             val text = (if (status < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
             if (status >= 400) throw ApiException(status, messageFor(status, path))
             when {
-                text.isBlank() -> null
+                text.isBlank() || text.trim() == "null" -> null
                 text.trimStart().startsWith("[") -> JSONArray(text)
                 else -> JSONObject(text)
             }

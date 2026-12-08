@@ -29,10 +29,7 @@ class MainActivity : ComponentActivity() {
 
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         vm.permissionChanged()
-        if (vm.ui.value.locationAllowed == true) {
-            vm.stopReporting()
-            vm.startReporting()
-        } else if (!shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
+        if (vm.ui.value.locationAllowed != true && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
             // -- Android no longer asks («no volver a preguntar»): the app's settings page
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
@@ -45,7 +42,9 @@ class MainActivity : ComponentActivity() {
             RadarTheme {
                 val ui by vm.ui.collectAsState()
                 val update by Updater.state.collectAsState()
-                BackHandler(enabled = ui.registered && ui.screen != Screen.Main) { vm.go(Screen.Main) }
+                BackHandler(enabled = ui.registered && ui.screen != Screen.Main) {
+                    vm.go(if (ui.screen == Screen.Diagnostics) Screen.Settings else Screen.Main)
+                }
                 App(vm, ui, update, onInstallUpdate = ::onInstallUpdate, onAllowLocation = ::askLocation)
             }
         }
@@ -54,13 +53,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.checkUpdate()
-        vm.startReporting()
-        vm.startRadar()
+        vm.onResume()
     }
 
     override fun onPause() {
         super.onPause()
-        vm.stopReporting()
         vm.stopRadar()
     }
 

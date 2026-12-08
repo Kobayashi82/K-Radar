@@ -1,6 +1,21 @@
 package net.kobayashi82.radar.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,7 +56,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -162,7 +176,9 @@ fun RadarScreen(vm: AppViewModel, ui: UiState) {
                 Spacer(Modifier.height(8.dp))
             }
 
+            HeadingReadout(heading?.degrees)
             RadarDial(list, heading?.degrees, Modifier.fillMaxWidth().aspectRatio(1f))
+            if (list.size == 1) BigReadout(list[0], heading?.degrees)
 
             Spacer(Modifier.height(8.dp))
             val notice = when {
@@ -182,6 +198,40 @@ fun RadarScreen(vm: AppViewModel, ui: UiState) {
             }
             list.sortedBy { it.distance }.forEach { m -> MarkRow(m, heading?.degrees) }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+/** The phone's heading, big: «NE 42°». */
+@Composable
+private fun HeadingReadout(heading: Float?) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.Bottom) {
+        if (heading == null) {
+            Text("Sin brújula", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Text(compassPoint(heading.toDouble()), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Text("${heading.toInt()}°", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** One friend on the radar: their distance huge, and an arrow that points at them. */
+@Composable
+private fun BigReadout(m: Mark, heading: Float?) {
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        if (!m.directionUnknown && heading != null) {
+            val turn by animateFloatAsState((m.bearing - heading).toFloat(), label = "arrow")
+            Text("↑", fontSize = 40.sp, color = m.color, modifier = Modifier.rotate(turn))
+            Spacer(Modifier.width(12.dp))
+        }
+        Column {
+            Text(formatDistance(m.distance), fontSize = 44.sp, fontWeight = FontWeight.Bold, color = m.color, lineHeight = 46.sp)
+            Text(
+                if (m.directionUnknown) "Muy cerca · el GPS no da la dirección" else "${m.friend.name} · ${formatAgo(m.friend.ts)}",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -228,49 +278,165 @@ private fun relativeDirection(deg: Double): String {
 @Composable
 private fun RadarDial(marks: List<Mark>, heading: Float?, modifier: Modifier) {
     val text = rememberTextMeasurer()
-    val ring = MaterialTheme.colorScheme.primary
+    val accent = MaterialTheme.colorScheme.primary
     val label = MaterialTheme.colorScheme.onSurfaceVariant
     val onBg = MaterialTheme.colorScheme.onBackground
+    val bg = MaterialTheme.colorScheme.background
+
+    // -- The dial turns smoothly, the short way round (359° → 1° is 2°)
+    val unwrapped = remember { floatArrayOf(heading ?: 0f) }
+    val target = heading ?: 0f
+    unwrapped[0] += ((target - unwrapped[0] % 360f + 540f) % 360f) - 180f
+    val up by animateFloatAsState(unwrapped[0], animationSpec = tween(250, easing = LinearEasing), label = "heading")
+
+    val infinite = rememberInfiniteTransition(label = "radar")
+    val sweep by infinite.animateFloat(
+        0f, 360f, infiniteRepeatable(tween(4000, easing = LinearEasing), RepeatMode.Restart), label = "sweep",
+    )
+    val pulse by infinite.animateFloat(
+        0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "pulse",
+    )
+
     Canvas(modifier) {
         val c = Offset(size.width / 2, size.height / 2)
-        val radius = min(size.width, size.height) / 2 * 0.92f
-        val up = heading ?: 0f
+        val outer = min(size.width, size.height) / 2
+        val radius = outer * 0.80f // the scale; the compass crown goes outside it
 
-        // -- Rings (log scale) with their distances
-        drawCircle(ring.copy(alpha = 0.06f), radius, c)
+        // -- Background: a soft glow in the middle
+        drawCircle(
+            Brush.radialGradient(listOf(accent.copy(alpha = 0.16f), accent.copy(alpha = 0.04f), bg), c, outer),
+            outer, c,
+        )
+
+        // -- Sweep with its afterglow (turns on its own, independent of the compass)
+        rotate(sweep, c) {
+            drawArc(
+                Brush.sweepGradient(
+                    0.00f to Color.Transparent, 0.80f to Color.Transparent,
+                    0.97f to accent.copy(alpha = 0.22f), 1.0f to accent.copy(alpha = 0.40f), center = c,
+                ),
+                startAngle = 0f, sweepAngle = 360f, useCenter = true,
+                topLeft = Offset(c.x - radius, c.y - radius), size = Size(2 * radius, 2 * radius),
+            )
+            drawLine(accent.copy(alpha = 0.55f), c, Offset(c.x + radius, c.y), strokeWidth = 1.5.dp.toPx())
+        }
+
+        // -- Rings (logarithmic scale), dashed, with their distances along the 45° line
+        val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()))
         RINGS.forEach { (d, name) ->
             val r = radius * scale(d)
-            drawCircle(ring.copy(alpha = 0.35f), r, c, style = Stroke(1.dp.toPx()))
-            val t = text.measure(name, TextStyle(color = label, fontSize = 10.sp))
-            drawText(t, topLeft = Offset(c.x + 4.dp.toPx(), c.y - r - t.size.height))
+            drawCircle(accent.copy(alpha = 0.22f), r, c, style = Stroke(1.dp.toPx(), pathEffect = dash))
+            val t = text.measure(name, TextStyle(color = label.copy(alpha = 0.8f), fontSize = 9.sp))
+            val at = polar(c, r, 135.0)
+            drawText(t, topLeft = Offset(at.x + 3.dp.toPx(), at.y + 1.dp.toPx()))
         }
-        drawCircle(ring.copy(alpha = 0.6f), radius, c, style = Stroke(1.5.dp.toPx()))
+        drawCircle(accent.copy(alpha = 0.55f), radius, c, style = Stroke(1.5.dp.toPx()))
 
-        // -- North, turning with the phone
-        val north = polar(c, radius + 2.dp.toPx(), -up.toDouble())
-        val n = text.measure("N", TextStyle(color = Color(0xFFFF8A80), fontSize = 14.sp, fontWeight = FontWeight.Bold))
-        drawText(n, topLeft = Offset(north.x - n.size.width / 2, north.y - n.size.height / 2))
+        // -- Crosshair, turning with the compass
+        rotate(-up, c) {
+            drawLine(accent.copy(alpha = 0.10f), Offset(c.x, c.y - radius), Offset(c.x, c.y + radius), 1.dp.toPx())
+            drawLine(accent.copy(alpha = 0.10f), Offset(c.x - radius, c.y), Offset(c.x + radius, c.y), 1.dp.toPx())
+        }
 
-        // -- Friends: a fan where the direction is uncertain, a line and a dot
-        marks.forEach { m ->
-            val alpha = if (m.stale) 0.35f else 1f
+        // -- Compass crown: a tick every 10°, longer every 30°, and N E S O (N red)
+        for (deg in 0 until 360 step 10) {
+            val a = deg - up.toDouble()
+            val long = deg % 30 == 0
+            val r1 = radius + 6.dp.toPx()
+            val r2 = r1 + if (long) 9.dp.toPx() else 5.dp.toPx()
+            drawLine(
+                label.copy(alpha = if (long) 0.8f else 0.4f), polar(c, r1, a), polar(c, r2, a),
+                strokeWidth = if (long) 1.5.dp.toPx() else 1.dp.toPx(), cap = StrokeCap.Round,
+            )
+        }
+        listOf(0 to "N", 90 to "E", 180 to "S", 270 to "O").forEach { (deg, name) ->
+            val north = deg == 0
+            val t = text.measure(
+                name,
+                TextStyle(color = if (north) Color(0xFFFF6B6B) else onBg, fontSize = if (north) 16.sp else 13.sp, fontWeight = FontWeight.Bold),
+            )
+            val p = polar(c, radius + 27.dp.toPx(), deg - up.toDouble())
+            drawText(t, topLeft = Offset(p.x - t.size.width / 2, p.y - t.size.height / 2))
+        }
+
+        // -- Where the phone points: a fixed notch at the top
+        val notch = Path().apply {
+            moveTo(c.x, c.y - radius + 1.dp.toPx())
+            lineTo(c.x - 7.dp.toPx(), c.y - radius - 11.dp.toPx())
+            lineTo(c.x + 7.dp.toPx(), c.y - radius - 11.dp.toPx())
+            close()
+        }
+        drawPath(notch, onBg)
+
+        // -- Friends: fan of uncertainty, halo (pulsing when fresh), dot and a label
+        val labels = mutableListOf<Rect>()
+        marks.sortedByDescending { it.distance }.forEach { m ->
+            val alpha = if (m.stale) 0.4f else 1f
             val angle = m.bearing - up
             val r = radius * scale(m.distance)
             if (m.directionUnknown) {
-                drawCircle(m.color.copy(alpha = 0.18f * alpha), r.coerceAtLeast(14.dp.toPx()), c)
-            } else {
-                if (m.spreadDeg > 3) drawFan(c, r, angle, m.spreadDeg, m.color.copy(alpha = 0.16f * alpha))
-                val p = polar(c, r, angle)
-                drawLine(m.color.copy(alpha = 0.5f * alpha), c, p, strokeWidth = 2.dp.toPx())
-                drawCircle(m.color.copy(alpha = alpha), 9.dp.toPx(), p)
-                val t = text.measure(m.friend.name.take(1).uppercase(), TextStyle(color = Color(0xFF062018), fontSize = 11.sp, fontWeight = FontWeight.Bold))
-                drawText(t, topLeft = Offset(p.x - t.size.width / 2, p.y - t.size.height / 2))
+                // -- Too close for a direction: a soft ring around me
+                val rr = r.coerceAtLeast(18.dp.toPx())
+                drawCircle(m.color.copy(alpha = 0.14f * alpha), rr, c)
+                drawCircle(m.color.copy(alpha = 0.7f * alpha), rr, c, style = Stroke(2.dp.toPx(), pathEffect = dash))
+                return@forEach
             }
+            if (m.spreadDeg > 2) {
+                drawArc(
+                    Brush.radialGradient(listOf(m.color.copy(alpha = 0.0f), m.color.copy(alpha = 0.22f * alpha)), c, r.coerceAtLeast(1f)),
+                    startAngle = (angle - m.spreadDeg - 90).toFloat(), sweepAngle = (2 * m.spreadDeg).toFloat(), useCenter = true,
+                    topLeft = Offset(c.x - r, c.y - r), size = Size(2 * r, 2 * r),
+                )
+            }
+            val p = polar(c, r, angle)
+            drawLine(
+                Brush.linearGradient(listOf(m.color.copy(alpha = 0f), m.color.copy(alpha = 0.6f * alpha)), c, p),
+                c, p, strokeWidth = 2.dp.toPx(),
+            )
+            if (!m.stale && m.ageS < 120) {
+                drawCircle(m.color.copy(alpha = 0.35f * (1 - pulse)), 8.dp.toPx() + 14.dp.toPx() * pulse, p)
+            }
+            drawCircle(
+                Brush.radialGradient(listOf(m.color.copy(alpha = 0.45f * alpha), Color.Transparent), p, 20.dp.toPx()),
+                20.dp.toPx(), p,
+            )
+            if (m.stale) {
+                drawCircle(m.color.copy(alpha = alpha), 7.dp.toPx(), p, style = Stroke(2.dp.toPx()))
+            } else {
+                drawCircle(m.color, 7.dp.toPx(), p)
+                drawCircle(Color.White.copy(alpha = 0.85f), 2.5.dp.toPx(), p)
+            }
+
+            // -- Label: name · distance in a pill, on the side with room, avoiding the others
+            val t = text.measure(
+                "${m.friend.name} · ${formatDistance(m.distance)}",
+                TextStyle(color = onBg.copy(alpha = alpha), fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            )
+            val padX = 7.dp.toPx()
+            val padY = 3.dp.toPx()
+            val w = t.size.width + 2 * padX
+            val h = t.size.height + 2 * padY
+            val right = p.x + 14.dp.toPx() + w < size.width
+            var box = Rect(
+                Offset(if (right) p.x + 14.dp.toPx() else p.x - 14.dp.toPx() - w, p.y - h / 2), Size(w, h),
+            )
+            while (labels.any { it.overlaps(box) }) box = box.translate(0f, h + 2.dp.toPx())
+            labels.add(box)
+            drawRoundRect(bg.copy(alpha = 0.85f), box.topLeft, box.size, CornerRadius(h / 2))
+            drawRoundRect(m.color.copy(alpha = 0.7f * alpha), box.topLeft, box.size, CornerRadius(h / 2), style = Stroke(1.dp.toPx()))
+            drawText(t, topLeft = Offset(box.left + padX, box.top + padY))
         }
 
-        // -- Me, and where the phone points
-        drawLine(onBg.copy(alpha = 0.5f), c, Offset(c.x, c.y - radius * 0.12f), strokeWidth = 2.dp.toPx())
-        drawCircle(onBg, 5.dp.toPx(), c)
+        // -- Me
+        drawCircle(onBg.copy(alpha = 0.15f), 12.dp.toPx(), c)
+        val me = Path().apply {
+            moveTo(c.x, c.y - 9.dp.toPx())
+            lineTo(c.x - 6.dp.toPx(), c.y + 6.dp.toPx())
+            lineTo(c.x, c.y + 3.dp.toPx())
+            lineTo(c.x + 6.dp.toPx(), c.y + 6.dp.toPx())
+            close()
+        }
+        drawPath(me, onBg)
     }
 }
 
@@ -278,12 +444,4 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, modifier: Modifier) {
 private fun polar(c: Offset, r: Float, deg: Double): Offset {
     val a = Math.toRadians(deg)
     return Offset(c.x + r * sin(a).toFloat(), c.y - r * cos(a).toFloat())
-}
-
-private fun DrawScope.drawFan(c: Offset, r: Float, deg: Double, spread: Double, color: Color) {
-    // -- drawArc: degrees clockwise from 3 o'clock; ours are clockwise from 12
-    drawArc(
-        color, startAngle = (deg - spread - 90).toFloat(), sweepAngle = (2 * spread).toFloat(), useCenter = true,
-        topLeft = Offset(c.x - r, c.y - r), size = Size(2 * r, 2 * r),
-    )
 }

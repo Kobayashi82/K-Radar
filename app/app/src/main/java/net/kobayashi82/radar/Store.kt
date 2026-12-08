@@ -3,6 +3,8 @@ package net.kobayashi82.radar
 import android.content.Context
 import androidx.core.content.edit
 
+data class StoredFence(val lat: Double, val lon: Double, val radiusM: Double, val setAt: Long)
+
 /** This phone's account (token from /register) and small app state. Private storage, excluded from backups. */
 class Store(context: Context) {
     private val prefs = context.getSharedPreferences("k-radar", Context.MODE_PRIVATE)
@@ -15,6 +17,33 @@ class Store(context: Context) {
         get() = prefs.getLong("last_update_check", 0)
         set(value) = prefs.edit { putLong("last_update_check", value) }
 
+    /** Ghost mode, as last known: nothing is sent while on (the server is the authority, this avoids sending). */
+    var ghost: Boolean
+        get() = prefs.getBoolean("ghost", false)
+        set(value) = prefs.edit { putBoolean("ghost", value) }
+
+    /** The last ntfy message seen, to get what was missed after a reconnection. */
+    var pushLastId: String?
+        get() = prefs.getString("push_last_id", null)
+        set(value) = prefs.edit { putString("push_last_id", value) }
+
+    /** The geofence in force (survives the process): centre, radius and when it was set. */
+    fun saveFence(lat: Double, lon: Double, radiusM: Double) = prefs.edit {
+        putString("fence", "$lat,$lon,$radiusM,${System.currentTimeMillis()}")
+    }
+
+    fun clearFence() = prefs.edit { remove("fence") }
+
+    val fence: StoredFence?
+        get() = prefs.getString("fence", null)?.split(",")?.let {
+            runCatching { StoredFence(it[0].toDouble(), it[1].toDouble(), it[2].toDouble(), it[3].toLong()) }.getOrNull()
+        }
+
+    /** Xiaomi: the user says autostart is on (Android can't tell). */
+    var autostartDone: Boolean
+        get() = prefs.getBoolean("autostart_done", false)
+        set(value) = prefs.edit { putBoolean("autostart_done", value) }
+
     fun saveAccount(userId: Long, token: String, ntfyTopic: String) = prefs.edit {
         putLong("user_id", userId)
         putString("token", token)
@@ -25,5 +54,8 @@ class Store(context: Context) {
         remove("user_id")
         remove("token")
         remove("ntfy_topic")
+        remove("push_last_id")
+        remove("fence")
+        remove("ghost")
     }
 }

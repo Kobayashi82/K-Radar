@@ -20,6 +20,18 @@ class Locator(context: Context) {
         app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             app.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    /** The last fix the system already has (no GPS turned on): for the heartbeat. */
+    @SuppressLint("MissingPermission")
+    suspend fun last(): Location? {
+        if (!hasPermission()) return null
+        return suspendCancellableCoroutine { cont ->
+            client.lastLocation.addOnSuccessListener { cont.resume(it) }.addOnFailureListener { cont.resume(null) }
+        }
+    }
+
+    fun hasBackground(): Boolean =
+        app.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     /** A fresh fix: GPS when [precise] (CLOSE, or the server asked), otherwise wifi/cell (much less battery). */
     @SuppressLint("MissingPermission")
     suspend fun current(precise: Boolean): Location? {
