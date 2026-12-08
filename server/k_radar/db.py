@@ -67,6 +67,14 @@ SCHEMA = [
     ALTER TABLE fences ADD COLUMN acc_m REAL NOT NULL DEFAULT 0;
     ALTER TABLE fences ADD COLUMN interval_s INTEGER;
     """,
+    # -- version 3: moving an account to another phone (one use, a few minutes; the old phone stops working)
+    """
+    CREATE TABLE transfers (
+        code        TEXT PRIMARY KEY,
+        user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at  INTEGER NOT NULL
+    );
+    """,
 ]
 
 

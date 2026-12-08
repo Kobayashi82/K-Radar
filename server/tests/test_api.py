@@ -251,3 +251,24 @@ def test_ble_keys(client):
     assert client.get("/ble-keys", headers=auth(cris)).json() == []  # not paired: nothing
     client.put("/settings", headers=auth(bea), json={"ghost": True})
     assert client.get("/ble-keys", headers=auth(ana)).json() == []
+
+
+def test_transfer_to_another_phone(client):
+    ana, bea = pair(client)
+    loc(client, ana, 36.72, -4.42)
+    code = client.post("/transfer", headers=auth(ana)).json()["code"]
+    new = register(client, "", invite=code)
+    assert new["moved"] and new["user_id"] == ana["user_id"] and new["ntfy_topic"] != ana["ntfy_topic"]
+    # -- The old phone is out; the new one keeps name and friends; the old position is gone
+    assert client.get("/friends", headers=auth(ana)).status_code == 401
+    assert [f["name"] for f in client.get("/friends", headers=auth(new)).json()] == ["Bea"]
+    assert client.get("/settings", headers=auth(new)).json()["name"] == "Ana"
+    assert client.get("/friends", headers=auth(bea)).json()[0]["distance_m"] is None
+    # -- One use
+    assert client.post("/register", json={"name": "X", "invite": code}).status_code == 403
+
+
+def test_new_user_needs_a_name(client):
+    ana = register(client, "Ana", secret=SECRET)
+    code = client.post("/invites", headers=auth(ana)).json()["code"]
+    assert client.post("/register", json={"invite": code}).status_code == 422

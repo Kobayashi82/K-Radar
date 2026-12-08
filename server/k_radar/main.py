@@ -120,15 +120,42 @@ def take_invite(conn: sqlite3.Connection, code: str) -> int | None:
     return row["user_id"]
 
 
+def take_transfer(conn: sqlite3.Connection, code: str) -> int | None:
+    """Consumes a valid transfer code (one use). Returns the account it moves, or None."""
+    conn.execute("DELETE FROM transfers WHERE expires_at <= ?", (now(),))
+    row = conn.execute("SELECT user_id FROM transfers WHERE code = ?", (code,)).fetchone()
+    if row is None:
+        return None
+    conn.execute("DELETE FROM transfers WHERE code = ?", (code,))
+    return row["user_id"]
+
+
+def new_code(conn: sqlite3.Connection, table: str, user: int) -> tuple[str, int]:
+    """A fresh one-use code in `invites` or `transfers` (never the same as one in the other table)."""
+    conn.execute(f"DELETE FROM {table} WHERE expires_at <= ?", (now(),))
+    expires = now() + config.INVITE_TTL_S
+    while True:
+        code = new_invite_code()
+        taken = conn.execute(
+            "SELECT 1 FROM invites WHERE code = ? UNION SELECT 1 FROM transfers WHERE code = ?", (code, code)
+        ).fetchone()
+        if not taken:
+            conn.execute(f"INSERT INTO {table} (code, user_id, expires_at) VALUES (?, ?, ?)", (code, user, expires))
+            return code, expires
+
+
 # ── models ───────────────────────────────────────────────────────────
 
 
 class RegisterIn(BaseModel):
-    name: str
+    name: str = ""  # not needed when moving an account (it keeps its name)
     secret: str | None = None
     invite: str | None = None
 
-    _name = field_validator("name")(check_name)
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return check_name(v) if v.strip() else ""
 
 
 class RegisterOut(BaseModel):
@@ -136,6 +163,7 @@ class RegisterOut(BaseModel):
     token: str
     ntfy_topic: str
     paired_with: int | None = None
+    moved: bool = False  # an account moved from another phone (same user, same friends)
 
 
 class InviteOut(BaseModel):
@@ -221,6 +249,20 @@ def register(body: RegisterIn, request: Request, conn: Conn) -> RegisterOut:
         raise HTTPException(429, "too many attempts")
 
     with db.transaction(conn):
+        # -- A transfer code (the same field as an invite): this phone takes over that account
+        if body.invite:
+            moved = take_transfer(conn, normalize_code(body.invite))
+            if moved is not None:
+                token = secrets.token_urlsafe(32)
+                topic = "kr-" + secrets.token_urlsafe(18)
+                # -- One device per user (K-Radar.md §3): the old phone's token stops working now
+                conn.execute(
+                    "UPDATE devices SET token_hash = ?, ntfy_topic = ?, created_at = ?, last_seen = ? WHERE user_id = ?",
+                    (hash_token(token), topic, now(), now(), moved),
+                )
+                forget_position(conn, moved)
+                return RegisterOut(user_id=moved, token=token, ntfy_topic=topic, moved=True)
+
         # -- inviter: who invited (pair with them), 0 = the registration secret, None = refused
         inviter = None
         if body.invite:
@@ -232,6 +274,8 @@ def register(body: RegisterIn, request: Request, conn: Conn) -> RegisterOut:
             limiter.fail(ip_key)
             raise HTTPException(403, "invalid secret or invite")
 
+        if not body.name:
+            raise HTTPException(422, "name required")
         t = now()
         user_id = conn.execute("INSERT INTO users (name, created_at) VALUES (?, ?)", (body.name, t)).lastrowid
         token = secrets.token_urlsafe(32)
@@ -251,15 +295,15 @@ def register(body: RegisterIn, request: Request, conn: Conn) -> RegisterOut:
 @app.post("/invites")
 def create_invite(user: User, conn: Conn) -> InviteOut:
     with db.transaction(conn):
-        conn.execute("DELETE FROM invites WHERE expires_at <= ?", (now(),))
-        expires = now() + config.INVITE_TTL_S
-        while True:
-            code = new_invite_code()
-            try:
-                conn.execute("INSERT INTO invites (code, user_id, expires_at) VALUES (?, ?, ?)", (code, user, expires))
-                break
-            except sqlite3.IntegrityError:
-                continue
+        code, expires = new_code(conn, "invites", user)
+    return InviteOut(code=code, expires_at=expires)
+
+
+@app.post("/transfer")
+def create_transfer(user: User, conn: Conn) -> InviteOut:
+    """A one-use code to move this account to another phone: entered there instead of an invite (10 min)."""
+    with db.transaction(conn):
+        code, expires = new_code(conn, "transfers", user)
     return InviteOut(code=code, expires_at=expires)
 
 
