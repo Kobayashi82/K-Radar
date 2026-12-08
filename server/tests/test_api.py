@@ -1,0 +1,117 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from k_radar import config, db, main
+
+SECRET = "test-secret"
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setattr(config, "REGISTER_SECRET", SECRET)
+    main.limiter.reset()
+    with TestClient(main.app) as c:
+        yield c
+
+
+def register(client, name, **kw):
+    r = client.post("/register", json={"name": name, **kw})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def auth(user):
+    return {"Authorization": f"Bearer {user['token']}"}
+
+
+def test_register_needs_secret_or_invite(client):
+    assert client.post("/register", json={"name": "Ana"}).status_code == 403
+    assert client.post("/register", json={"name": "Ana", "secret": "nope"}).status_code == 403
+    assert client.post("/register", json={"name": "Ana", "invite": "ABCDEFGH"}).status_code == 403
+    u = register(client, "Ana", secret=SECRET)
+    assert u["token"] and u["ntfy_topic"].startswith("kr-") and u["paired_with"] is None
+
+
+def test_pair_with_invite_and_see_each_other(client):
+    ana = register(client, "Ana", secret=SECRET)
+    bea = register(client, "Bea", secret=SECRET)
+    code = client.post("/invites", headers=auth(ana)).json()["code"]
+    assert len(code) == config.INVITE_LENGTH
+
+    r = client.post(f"/invites/{code.lower()}/accept", headers=auth(bea))
+    assert r.status_code == 200 and r.json() == {"friend_id": ana["user_id"], "name": "Ana"}
+
+    assert [f["name"] for f in client.get("/friends", headers=auth(ana)).json()] == ["Bea"]
+    assert [f["name"] for f in client.get("/friends", headers=auth(bea)).json()] == ["Ana"]
+
+    # -- One use only
+    assert client.post(f"/invites/{code}/accept", headers=auth(bea)).status_code == 404
+
+
+def test_register_with_invite_pairs(client):
+    ana = register(client, "Ana", secret=SECRET)
+    code = client.post("/invites", headers=auth(ana)).json()["code"]
+    bea = register(client, "Bea", invite=code)
+    assert bea["paired_with"] == ana["user_id"]
+    assert [f["name"] for f in client.get("/friends", headers=auth(ana)).json()] == ["Bea"]
+
+
+def test_own_code_and_expired(client, monkeypatch):
+    ana = register(client, "Ana", secret=SECRET)
+    bea = register(client, "Bea", secret=SECRET)
+    code = client.post("/invites", headers=auth(ana)).json()["code"]
+    assert client.post(f"/invites/{code}/accept", headers=auth(ana)).status_code == 400
+    monkeypatch.setattr(main, "now", lambda: 2**40)
+    assert client.post(f"/invites/{code}/accept", headers=auth(bea)).status_code == 404
+
+
+def test_unpair_removes_pair_and_alert_state(client):
+    ana = register(client, "Ana", secret=SECRET)
+    code = client.post("/invites", headers=auth(ana)).json()["code"]
+    bea = register(client, "Bea", invite=code)
+    assert client.delete(f"/friends/{bea['user_id']}", headers=auth(ana)).status_code == 204
+    assert client.get("/friends", headers=auth(bea)).json() == []
+    conn = db.connect()
+    assert conn.execute("SELECT COUNT(*) FROM alert_state").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM pairs").fetchone()[0] == 0
+    assert client.delete(f"/friends/{bea['user_id']}", headers=auth(ana)).status_code == 404
+
+
+def test_auth_required(client):
+    assert client.get("/friends").status_code == 401
+    assert client.get("/friends", headers={"Authorization": "Bearer x"}).status_code == 401
+
+
+def test_rate_limit_on_accept(client):
+    ana = register(client, "Ana", secret=SECRET)
+    for _ in range(config.RATE_MAX_FAILURES):
+        assert client.post("/invites/ZZZZZZZZ/accept", headers=auth(ana)).status_code == 404
+    assert client.post("/invites/ZZZZZZZZ/accept", headers=auth(ana)).status_code == 429
+
+
+def test_rate_limit_on_register(client):
+    for _ in range(config.RATE_MAX_FAILURES):
+        assert client.post("/register", json={"name": "X", "secret": "bad"}).status_code == 403
+    assert client.post("/register", json={"name": "X", "secret": SECRET}).status_code == 429
+
+
+def test_ghost_hides_everything_but_name(client):
+    ana = register(client, "Ana", secret=SECRET)
+    code = client.post("/invites", headers=auth(ana)).json()["code"]
+    bea = register(client, "Bea", invite=code)
+    conn = db.connect()
+    conn.execute("INSERT INTO positions VALUES (?, 36.72, -4.42, 20, 1)", (ana["user_id"],))
+    conn.execute("INSERT INTO positions VALUES (?, 36.73, -4.42, 20, 1)", (bea["user_id"],))
+    f = client.get("/friends", headers=auth(ana)).json()[0]
+    assert 1000 < f["distance_m"] < 1200 and f["bearing_deg"] < 1 and f["last_seen"]
+
+    r = client.put("/settings", headers=auth(bea), json={"ghost": True, "name": "  Bea  M "})
+    assert r.json() == {"user_id": bea["user_id"], "name": "Bea M", "ghost": True}
+    f = client.get("/friends", headers=auth(ana)).json()[0]
+    assert f["name"] == "Bea M" and f["distance_m"] is None and f["last_seen"] is None
+
+
+def test_bad_names(client):
+    assert client.post("/register", json={"name": "   ", "secret": SECRET}).status_code == 422
+    assert client.post("/register", json={"name": "x" * 41, "secret": SECRET}).status_code == 422
