@@ -78,7 +78,7 @@ import net.kobayashi82.radar.update.UpdateState
 import net.kobayashi82.radar.update.Updater
 
 @Composable
-fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () -> Unit) {
+fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () -> Unit, onAllowLocation: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(ui.message) {
         ui.message?.let {
@@ -96,7 +96,7 @@ fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () 
         when {
             !ui.registered -> RegisterScreen(ui.busy) { name, code -> vm.register(name, code) }
             ui.screen == Screen.Settings -> SettingsScreen(vm, ui, update)
-            else -> MainScreen(vm, ui, update, onInstallUpdate)
+            else -> MainScreen(vm, ui, update, onInstallUpdate, onAllowLocation)
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding())
     }
@@ -145,7 +145,8 @@ private fun RegisterScreen(busy: Boolean, onRegister: (String, String) -> Unit) 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () -> Unit) {
+private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () -> Unit,
+                       onAllowLocation: () -> Unit) {
     var accepting by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -184,6 +185,8 @@ private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onIns
         ) {
             item { UpdateBanner(update, onInstallUpdate) }
             if (ui.settings?.ghost == true) item { GhostBanner { vm.setGhost(false) } }
+            else if (ui.locationAllowed == false) item { LocationBanner(onAllowLocation) }
+            else item { LocationStatus(ui) }
             if (ui.busy && !ui.friendsLoaded) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if (ui.friendsLoaded && ui.friends.isEmpty()) {
                 item {
@@ -230,6 +233,9 @@ private fun FriendCard(f: Friend) {
             if (f.distanceM != null && f.bearingDeg != null) {
                 Column(horizontalAlignment = Alignment.End) {
                     Text(formatDistance(f.distanceM), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    f.positionTs?.let {
+                        Text(formatAgo(it), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // -- Relative to true north for now; the radar (phase 5) turns with the phone's compass.
                         Text("↑", modifier = Modifier.rotate(f.bearingDeg.toFloat()), color = MaterialTheme.colorScheme.primary)
@@ -268,6 +274,42 @@ private fun UpdateBanner(update: UpdateState, onInstall: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun LocationBanner(onAllow: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text("Para ver a qué distancia están tus amigos, y que ellos te vean, K-Radar necesita tu ubicación.")
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = onAllow) { Text("Permitir la ubicación") }
+        }
+    }
+}
+
+/** One line: when this phone last sent its position (only while the app is open, for now). */
+@Composable
+private fun LocationStatus(ui: UiState) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val text = when {
+        ui.locationProblem != null -> ui.locationProblem
+        ui.sentAt != null -> "Compartiendo tu ubicación (enviada ${formatAgo(ui.sentAt / 1000, now)}) mientras la app está abierta"
+        else -> "Buscando tu ubicación…"
+    }
+    Text(
+        text, style = MaterialTheme.typography.bodySmall,
+        color = if (ui.locationProblem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
 }
 
 @Composable

@@ -1,6 +1,10 @@
 package net.kobayashi82.radar
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -23,6 +27,17 @@ class MainActivity : ComponentActivity() {
         else vm.say("Sin ese permiso K-Radar no puede actualizarse sola")
     }
 
+    private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        vm.permissionChanged()
+        if (vm.ui.value.locationAllowed == true) {
+            vm.stopReporting()
+            vm.startReporting()
+        } else if (!shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            // -- Android no longer asks («no volver a preguntar»): the app's settings page
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -31,7 +46,7 @@ class MainActivity : ComponentActivity() {
                 val ui by vm.ui.collectAsState()
                 val update by Updater.state.collectAsState()
                 BackHandler(enabled = ui.registered && ui.screen != Screen.Main) { vm.go(Screen.Main) }
-                App(vm, ui, update, onInstallUpdate = ::onInstallUpdate)
+                App(vm, ui, update, onInstallUpdate = ::onInstallUpdate, onAllowLocation = ::askLocation)
             }
         }
     }
@@ -39,6 +54,16 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.checkUpdate()
+        vm.startReporting()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        vm.stopReporting()
+    }
+
+    private fun askLocation() {
+        locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 
     private fun onInstallUpdate() {

@@ -25,6 +25,15 @@ data class Friend(
     val accuracyM: Double?,
 )
 data class Settings(val userId: Long, val name: String, val ghost: Boolean)
+data class ProximityAlert(val friendId: Long, val name: String, val distanceM: Double)
+/** The server's answer to a position: how to behave from now on (K-Radar.md §5) and the alerts for this phone. */
+data class LocationResult(
+    val mode: String,
+    val fenceRadiusM: Double?,
+    val intervalS: Int,
+    val highAccuracy: Boolean,
+    val alerts: List<ProximityAlert>,
+)
 
 /** The K-Radar server (server/ in this repo). [token] null = not registered yet. */
 class Api(private val token: () -> String?) {
@@ -79,6 +88,22 @@ class Api(private val token: () -> String?) {
         if (name != null) body.put("name", name)
         if (ghost != null) body.put("ghost", ghost)
         return parseSettings(call("PUT", "/settings", body) as JSONObject)
+    }
+
+    suspend fun sendLocation(lat: Double, lon: Double, accuracyM: Float): LocationResult {
+        val body = JSONObject().put("lat", lat).put("lon", lon).put("accuracy_m", accuracyM.toDouble().coerceAtLeast(1.0))
+        val j = call("POST", "/location", body) as JSONObject
+        val alerts = j.getJSONArray("alerts")
+        return LocationResult(
+            mode = j.getString("mode"),
+            fenceRadiusM = j.optJSONObject("fence")?.getDouble("radius_m"),
+            intervalS = j.getInt("interval_s"),
+            highAccuracy = j.optBoolean("high_accuracy"),
+            alerts = (0 until alerts.length()).map { i ->
+                val a = alerts.getJSONObject(i)
+                ProximityAlert(a.getLong("friend_id"), a.getString("name"), a.getDouble("distance_m"))
+            },
+        )
     }
 
     private fun parseSettings(j: JSONObject) = Settings(j.getLong("user_id"), j.getString("name"), j.getBoolean("ghost"))

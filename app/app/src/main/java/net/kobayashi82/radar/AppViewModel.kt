@@ -3,6 +3,8 @@ package net.kobayashi82.radar
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +23,12 @@ data class UiState(
     val friendsLoaded: Boolean = false,
     val settings: Settings? = null,
     val invite: Invite? = null,
+    /** Location permission granted (null: not checked yet). */
+    val locationAllowed: Boolean? = null,
+    /** The last position this phone sent, and what the server said (unix ms; mode). */
+    val sentAt: Long? = null,
+    val mode: String? = null,
+    val locationProblem: String? = null,
     /** A message for the snackbar, shown once. */
     val message: String? = null,
 )
@@ -28,6 +36,9 @@ data class UiState(
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = Store(app)
     private val api = Api { store.token }
+    private val locator = Locator(app)
+    private var reporting: Job? = null
+    private var precise = false
 
     private val _ui = MutableStateFlow(UiState(registered = store.token != null))
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -49,6 +60,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         store.saveAccount(account.userId, account.token, account.ntfyTopic)
         _ui.update { it.copy(registered = true) }
         loadAll()
+        stopReporting()
+        startReporting()
     }
 
     fun refresh() = run { loadAll() }
@@ -81,11 +94,68 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadAll()
     }
 
+    // ── position (while the app is open; in the background from phase 4) ──
+
+    fun permissionChanged() = _ui.update { it.copy(locationAllowed = locator.hasPermission()) }
+
+    /** On resume: report now and then every interval the server asks for (at most FOREGROUND_REPORT_MAX_S). */
+    fun startReporting() {
+        permissionChanged()
+        if (reporting?.isActive == true) return
+        reporting = viewModelScope.launch {
+            while (true) {
+                val wait = reportOnce()
+                delay(wait * 1000L)
+            }
+        }
+    }
+
+    fun stopReporting() {
+        reporting?.cancel()
+        reporting = null
+    }
+
+    /** Sends one position; returns the seconds until the next one. */
+    private suspend fun reportOnce(): Int {
+        val ui = _ui.value
+        if (!ui.registered || !locator.hasPermission()) return Config.FOREGROUND_REPORT_MAX_S
+        if (ui.settings?.ghost == true) return Config.FOREGROUND_REPORT_MAX_S
+        val fix = locator.current(precise)
+        if (fix == null) {
+            _ui.update { it.copy(locationProblem = "No se pudo saber dónde estás: ¿está activada la ubicación?") }
+            return 30
+        }
+        return try {
+            val r = api.sendLocation(fix.latitude, fix.longitude, fix.accuracy)
+            precise = r.highAccuracy
+            _ui.update { it.copy(sentAt = System.currentTimeMillis(), mode = r.mode, locationProblem = null) }
+            r.alerts.forEach { say("${it.name} está cerca (~${it.distanceM.toInt()} m)") }
+            loadAll()
+            r.intervalS.coerceAtMost(Config.FOREGROUND_REPORT_MAX_S)
+        } catch (e: ApiException) {
+            if (e.status == 401) {
+                store.clearAccount()
+                _ui.update { UiState(registered = false, message = e.message) }
+            } else {
+                _ui.update { it.copy(locationProblem = e.message) }
+            }
+            30
+        } catch (e: Exception) {
+            _ui.update { it.copy(locationProblem = "Error enviando tu posición") }
+            30
+        }
+    }
+
     // ── settings ────────────────────────────────────────────────────
 
     fun setGhost(on: Boolean) = run {
         val s = api.updateSettings(ghost = on)
-        _ui.update { it.copy(settings = s) }
+        _ui.update { it.copy(settings = s, sentAt = if (on) null else it.sentAt, mode = null) }
+        // -- Back from ghost: send the position now
+        if (!on) {
+            stopReporting()
+            startReporting()
+        }
     }
 
     fun rename(name: String) = run {
