@@ -124,6 +124,15 @@ Todas las rutas (menos registro) con `Authorization: Bearer <token>`.
 | POST | `/location` | Envía posición. **Responde con la nueva geocerca/modo** (ver §5). |
 | GET | `/radar?ids=1,2` | Posiciones actuales de los seleccionados (para la pantalla radar). |
 | PUT | `/settings` | Modo fantasma, nombre, etc. |
+| POST | `/location` | Envía posición; responde modo, geocerca, intervalo y avisos (§5). |
+| GET | `/push` | Dónde escuchar los push (ntfy): URL, tema y token de lectura. |
+| POST | `/radar/open` | El radar está abierto sobre estos amigos: el servidor los despierta según §5.4. |
+| GET | `/ble-keys` | La clave Bluetooth de cada par propio (fase 6). |
+| POST | `/transfer` | Código de un solo uso para pasar la cuenta a otro móvil: se escribe en el nuevo donde va la invitación; el antiguo deja de funcionar (un dispositivo por usuario, §3). |
+
+- Los códigos de invitación y de traspaso se comparten también como QR y como enlace
+  `https://radar.kobayashi82.net/i/<código>`: con la app instalada la abre con el código puesto (App Link verificado);
+  si no, la página de descarga lo muestra.
 
 - **`/register` no está abierto a cualquiera**: exige un secreto de registro (en la config
   del servidor) o un código de invitación válido.
