@@ -25,6 +25,8 @@ data class Friend(
     val accuracyM: Double?,
 )
 data class Settings(val userId: Long, val name: String, val ghost: Boolean)
+/** A friend's last position, for the radar (distance and direction are worked out on the phone). */
+data class FriendPosition(val id: Long, val name: String, val lat: Double, val lon: Double, val accuracyM: Double, val ts: Long)
 data class ProximityAlert(val friendId: Long, val name: String, val distanceM: Double)
 /** The server's answer to a position: how to behave from now on (K-Radar.md §5) and the alerts for this phone. */
 data class LocationResult(
@@ -104,6 +106,15 @@ class Api(private val token: () -> String?) {
                 ProximityAlert(a.getLong("friend_id"), a.getString("name"), a.getDouble("distance_m"))
             },
         )
+    }
+
+    suspend fun radar(ids: Collection<Long>): List<FriendPosition> {
+        val a = call("GET", "/radar?ids=" + ids.joinToString(",")) as JSONArray
+        return (0 until a.length()).map { i ->
+            val f = a.getJSONObject(i)
+            FriendPosition(f.getLong("id"), f.getString("name"), f.getDouble("lat"), f.getDouble("lon"),
+                f.getDouble("accuracy_m"), f.getLong("ts"))
+        }
     }
 
     private fun parseSettings(j: JSONObject) = Settings(j.getLong("user_id"), j.getString("name"), j.getBoolean("ghost"))

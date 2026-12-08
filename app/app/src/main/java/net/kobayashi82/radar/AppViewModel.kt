@@ -13,7 +13,10 @@ import kotlinx.coroutines.launch
 import net.kobayashi82.radar.update.Release
 import net.kobayashi82.radar.update.Updater
 
-enum class Screen { Main, Settings }
+enum class Screen { Main, Settings, Radar }
+
+/** This phone's last fix (also used by the radar, fresher than what the server has). */
+data class Fix(val lat: Double, val lon: Double, val accuracyM: Double, val at: Long)
 
 data class UiState(
     val registered: Boolean = false,
@@ -29,6 +32,10 @@ data class UiState(
     val sentAt: Long? = null,
     val mode: String? = null,
     val locationProblem: String? = null,
+    val myFix: Fix? = null,
+    /** The radar: who is shown (empty = everyone) and their last positions. */
+    val radarIds: Set<Long> = emptySet(),
+    val radarFriends: List<FriendPosition> = emptyList(),
     /** A message for the snackbar, shown once. */
     val message: String? = null,
 )
@@ -39,6 +46,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val locator = Locator(app)
     private var reporting: Job? = null
     private var precise = false
+    private var radarPolling: Job? = null
 
     private val _ui = MutableStateFlow(UiState(registered = store.token != null))
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -127,11 +135,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         return try {
             val r = api.sendLocation(fix.latitude, fix.longitude, fix.accuracy)
-            precise = r.highAccuracy
-            _ui.update { it.copy(sentAt = System.currentTimeMillis(), mode = r.mode, locationProblem = null) }
+            val myFix = Fix(fix.latitude, fix.longitude, fix.accuracy.toDouble(), System.currentTimeMillis())
+            // -- On the radar with someone within 1 km: GPS, whatever the mode (K-Radar.md §5.4)
+            val radarNear = _ui.value.screen == Screen.Radar && _ui.value.radarFriends.any {
+                Geo.distanceM(myFix.lat, myFix.lon, it.lat, it.lon) < 1000
+            }
+            precise = r.highAccuracy || radarNear
+            _ui.update { it.copy(sentAt = System.currentTimeMillis(), mode = r.mode, locationProblem = null, myFix = myFix) }
             r.alerts.forEach { say("${it.name} está cerca (~${it.distanceM.toInt()} m)") }
             loadAll()
-            r.intervalS.coerceAtMost(Config.FOREGROUND_REPORT_MAX_S)
+            val cap = if (_ui.value.screen == Screen.Radar) Config.RADAR_REPORT_MAX_S else Config.FOREGROUND_REPORT_MAX_S
+            r.intervalS.coerceAtMost(cap)
         } catch (e: ApiException) {
             if (e.status == 401) {
                 store.clearAccount()
@@ -164,7 +178,49 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         say("Nombre cambiado")
     }
 
-    fun go(screen: Screen) = _ui.update { it.copy(screen = screen) }
+    fun go(screen: Screen) {
+        if (screen != Screen.Radar) stopRadar()
+        _ui.update { it.copy(screen = screen) }
+    }
+
+    // ── radar (K-Radar.md §5.4) ─────────────────────────────────────
+
+    /** Opens the radar on these friends (empty = all): a fresh fix of mine now, and their positions every few seconds. */
+    fun openRadar(ids: Set<Long>) {
+        _ui.update { it.copy(screen = Screen.Radar, radarIds = ids) }
+        stopReporting()
+        startReporting()
+        startRadar()
+    }
+
+    fun setRadarIds(ids: Set<Long>) {
+        _ui.update { it.copy(radarIds = ids) }
+        viewModelScope.launch { pollRadarOnce() }
+    }
+
+    fun startRadar() {
+        if (_ui.value.screen != Screen.Radar || radarPolling?.isActive == true) return
+        radarPolling = viewModelScope.launch {
+            while (true) {
+                pollRadarOnce()
+                delay(Config.RADAR_POLL_S * 1000L)
+            }
+        }
+    }
+
+    fun stopRadar() {
+        radarPolling?.cancel()
+        radarPolling = null
+    }
+
+    private suspend fun pollRadarOnce() {
+        try {
+            val list = api.radar(_ui.value.radarIds)
+            _ui.update { it.copy(radarFriends = list) }
+        } catch (e: ApiException) {
+            if (e.status != 0) say(e.message ?: "Error")
+        }
+    }
 
     // ── updates ─────────────────────────────────────────────────────
 

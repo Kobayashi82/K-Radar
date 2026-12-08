@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -95,6 +96,7 @@ fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         when {
             !ui.registered -> RegisterScreen(ui.busy) { name, code -> vm.register(name, code) }
+            ui.screen == Screen.Radar -> RadarScreen(vm, ui)
             ui.screen == Screen.Settings -> SettingsScreen(vm, ui, update, onInstallUpdate)
             else -> MainScreen(vm, ui, update, onInstallUpdate, onAllowLocation)
         }
@@ -155,6 +157,9 @@ private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onIns
                 title = { Text("K-Radar", fontWeight = FontWeight.Bold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
+                    IconButton(onClick = { vm.openRadar(emptySet()) }, enabled = ui.friends.isNotEmpty()) {
+                        Icon(Icons.Filled.LocationOn, contentDescription = "Radar")
+                    }
                     IconButton(onClick = { vm.refresh() }, enabled = !ui.busy) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Actualizar")
                     }
@@ -199,7 +204,7 @@ private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onIns
                     )
                 }
             }
-            items(ui.friends, key = { it.id }) { FriendCard(it) }
+            items(ui.friends, key = { it.id }) { FriendCard(it) { vm.openRadar(setOf(it.id)) } }
         }
     }
 
@@ -212,8 +217,9 @@ private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onIns
 }
 
 @Composable
-private fun FriendCard(f: Friend) {
+private fun FriendCard(f: Friend, onClick: () -> Unit) {
     Card(
+        onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         shape = RoundedCornerShape(16.dp),
     ) {

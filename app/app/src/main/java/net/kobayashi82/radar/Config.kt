@@ -12,6 +12,13 @@ object Config {
     /** While the app is open it reports at least this often (the server may ask for more: NEAR, CLOSE). */
     const val FOREGROUND_REPORT_MAX_S = 60
 
+    /** The radar screen: its own position at least this often, and the friends' every RADAR_POLL_S. */
+    const val RADAR_REPORT_MAX_S = 10
+    const val RADAR_POLL_S = 5
+
+    /** Older than this, a friend's mark on the radar fades (K-Radar.md §5.4). */
+    const val RADAR_STALE_S = 5 * 60
+
     const val HTTP_CONNECT_TIMEOUT_MS = 15_000
     const val HTTP_READ_TIMEOUT_MS = 30_000
 }

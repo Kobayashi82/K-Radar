@@ -55,11 +55,13 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         vm.checkUpdate()
         vm.startReporting()
+        vm.startRadar()
     }
 
     override fun onPause() {
         super.onPause()
         vm.stopReporting()
+        vm.stopRadar()
     }
 
     private fun askLocation() {
