@@ -95,7 +95,7 @@ fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         when {
             !ui.registered -> RegisterScreen(ui.busy) { name, code -> vm.register(name, code) }
-            ui.screen == Screen.Settings -> SettingsScreen(vm, ui, update)
+            ui.screen == Screen.Settings -> SettingsScreen(vm, ui, update, onInstallUpdate)
             else -> MainScreen(vm, ui, update, onInstallUpdate, onAllowLocation)
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding())
@@ -401,7 +401,7 @@ private fun AcceptDialog(busy: Boolean, onAccept: (String) -> Unit, onClose: () 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState) {
+private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () -> Unit) {
     var renaming by rememberSaveable { mutableStateOf(false) }
     var removing by remember { mutableStateOf<Friend?>(null) }
     Scaffold(
@@ -464,7 +464,10 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState) {
                 SettingRow(
                     title = "Versión ${BuildConfig.VERSION_NAME}",
                     subtitle = status,
-                    trailing = { TextButton(onClick = { vm.checkUpdate(force = true) }) { Text("Buscar") } },
+                    trailing = {
+                        if (update is UpdateState.Available) Button(onClick = onInstallUpdate) { Text("Actualizar") }
+                        else TextButton(onClick = { vm.checkUpdate(force = true) }) { Text("Buscar") }
+                    },
                 )
             }
         }
