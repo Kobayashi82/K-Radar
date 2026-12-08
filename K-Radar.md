@@ -54,6 +54,12 @@ App Android + servidor propio para ver a tus amigos emparejados en un **radar**
     es lo primero que mata MIUI. Como la app ya tiene un Foreground Service, **la conexión
     con ntfy vive dentro de ese servicio** (cliente integrado, no la app de ntfy aparte),
     con un keepalive largo. Su gasto se mide por separado en la fase 4.
+  - Hecho así: ntfy en `127.0.0.1:4025`, publicado en `https://radar.kobayashi82.net/push/` (keepalive de 4 min).
+    Todo cerrado (`deny-all`); el servidor publica con su token (solo escribe `kr-*`) y **todos los móviles leen con
+    un mismo token** (solo lee `kr-*`), que les da `GET /push`. Cada móvil solo conoce su tema, aleatorio de 24
+    caracteres. Mensajes: `wake` (manda tu posición), `radar` (modo `CLOSE` hasta `until`) y `alert`.
+  - Al abrir el radar, la app llama a `POST /radar/open` (y cada minuto mientras sigue abierto); el servidor decide a
+    quién despertar según §5.4, como mucho un push por amigo y minuto.
 - **App**: Kotlin + Jetpack Compose. `minSdk` 29.
   - `FusedLocationProviderClient` para ubicación.
   - `GeofencingClient` para las geocercas dinámicas.
