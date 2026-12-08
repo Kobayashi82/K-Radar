@@ -1,0 +1,126 @@
+package net.kobayashi82.radar
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+/** A failed call, with a message for the user (Spanish) and the HTTP status (0 = no connection). */
+class ApiException(val status: Int, message: String) : Exception(message)
+
+data class Account(val userId: Long, val token: String, val ntfyTopic: String, val pairedWith: Long?)
+data class Invite(val code: String, val expiresAt: Long)
+data class Friend(
+    val id: Long,
+    val name: String,
+    val pairedAt: Long,
+    val lastSeen: Long?,
+    val distanceM: Double?,
+    val bearingDeg: Double?,
+    val positionTs: Long?,
+    val accuracyM: Double?,
+)
+data class Settings(val userId: Long, val name: String, val ghost: Boolean)
+
+/** The K-Radar server (server/ in this repo). [token] null = not registered yet. */
+class Api(private val token: () -> String?) {
+
+    suspend fun register(name: String, invite: String?, secret: String?): Account {
+        val body = JSONObject().put("name", name)
+        if (!invite.isNullOrBlank()) body.put("invite", invite.trim())
+        if (!secret.isNullOrBlank()) body.put("secret", secret.trim())
+        val j = call("POST", "/register", body) as JSONObject
+        return Account(
+            j.getLong("user_id"), j.getString("token"), j.getString("ntfy_topic"),
+            if (j.isNull("paired_with")) null else j.getLong("paired_with"),
+        )
+    }
+
+    suspend fun createInvite(): Invite {
+        val j = call("POST", "/invites") as JSONObject
+        return Invite(j.getString("code"), j.getLong("expires_at"))
+    }
+
+    /** Returns the new friend's name. */
+    suspend fun acceptInvite(code: String): String {
+        val path = "/invites/" + URLEncoder.encode(code.trim(), "UTF-8") + "/accept"
+        return (call("POST", path) as JSONObject).getString("name")
+    }
+
+    suspend fun friends(): List<Friend> {
+        val a = call("GET", "/friends") as JSONArray
+        return (0 until a.length()).map { i ->
+            val f = a.getJSONObject(i)
+            Friend(
+                id = f.getLong("id"),
+                name = f.getString("name"),
+                pairedAt = f.getLong("paired_at"),
+                lastSeen = f.optLongOrNull("last_seen"),
+                distanceM = f.optDoubleOrNull("distance_m"),
+                bearingDeg = f.optDoubleOrNull("bearing_deg"),
+                positionTs = f.optLongOrNull("position_ts"),
+                accuracyM = f.optDoubleOrNull("accuracy_m"),
+            )
+        }
+    }
+
+    suspend fun unpair(friendId: Long) {
+        call("DELETE", "/friends/$friendId")
+    }
+
+    suspend fun settings(): Settings = parseSettings(call("GET", "/settings") as JSONObject)
+
+    suspend fun updateSettings(name: String? = null, ghost: Boolean? = null): Settings {
+        val body = JSONObject()
+        if (name != null) body.put("name", name)
+        if (ghost != null) body.put("ghost", ghost)
+        return parseSettings(call("PUT", "/settings", body) as JSONObject)
+    }
+
+    private fun parseSettings(j: JSONObject) = Settings(j.getLong("user_id"), j.getString("name"), j.getBoolean("ghost"))
+
+    private suspend fun call(method: String, path: String, body: JSONObject? = null): Any? = withContext(Dispatchers.IO) {
+        val c = URL(Config.SERVER_URL + path).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = method
+            c.connectTimeout = Config.HTTP_CONNECT_TIMEOUT_MS
+            c.readTimeout = Config.HTTP_READ_TIMEOUT_MS
+            c.setRequestProperty("Accept", "application/json")
+            token()?.let { c.setRequestProperty("Authorization", "Bearer $it") }
+            if (body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
+            val status = c.responseCode
+            val text = (if (status < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            if (status >= 400) throw ApiException(status, messageFor(status, path))
+            when {
+                text.isBlank() -> null
+                text.trimStart().startsWith("[") -> JSONArray(text)
+                else -> JSONObject(text)
+            }
+        } catch (e: IOException) {
+            throw ApiException(0, "Sin conexión con el servidor")
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun messageFor(status: Int, path: String): String = when {
+        status == 429 -> "Demasiados intentos. Espera unos minutos"
+        status == 401 -> "Este móvil ya no está registrado"
+        path == "/register" && status == 403 -> "El código de invitación no vale (o ha caducado)"
+        path == "/register" && status == 422 -> "Revisa el nombre (máximo 40 letras)"
+        path.startsWith("/invites/") && status == 404 -> "El código no vale o ha caducado"
+        path.startsWith("/invites/") && status == 400 -> "Ese código es tuyo: dáselo a tu amigo"
+        else -> "Error del servidor ($status)"
+    }
+}
+
+private fun JSONObject.optLongOrNull(key: String): Long? = if (isNull(key)) null else getLong(key)
+private fun JSONObject.optDoubleOrNull(key: String): Double? = if (isNull(key)) null else getDouble(key)
