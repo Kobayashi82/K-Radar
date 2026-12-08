@@ -57,6 +57,18 @@ FENCE_MAX_BASE_M: float = _env("FENCE_MAX_BASE_M", 5000.0)  # r_max = max(this, 
 FENCE_MAX_DIV: float = _env("FENCE_MAX_DIV", 20.0)
 GOOD_ACCURACY_M: float = _env("GOOD_ACCURACY_M", 50.0)  # worse than this and no fence fits: ask for HIGH_ACCURACY
 
+# -- Pushes through ntfy (§2). Empty token: no pushes (each phone hears about things on its own report)
+NTFY_URL: str = _env("NTFY_URL", "http://127.0.0.1:4025")
+NTFY_TOKEN: str = _env("NTFY_TOKEN", "")  # the server's: writes kr-*
+NTFY_APP_TOKEN: str = _env("NTFY_APP_TOKEN", "")  # the phones': reads kr-* (each one only knows its own topic)
+NTFY_PUBLIC_URL: str = _env("NTFY_PUBLIC_URL", "https://radar.kobayashi82.net/push")
+
+# -- Opening the radar (§5.4): beyond RADAR_FAR_M nobody is woken; below NEAR_M the friend goes CLOSE for
+# -- RADAR_BOOST_S, renewed while the radar stays open; in between, one report.
+RADAR_FAR_M: float = _env("RADAR_FAR_M", 50_000.0)
+RADAR_BOOST_S: int = _env("RADAR_BOOST_S", 300)
+RADAR_WAKE_EVERY_S: int = _env("RADAR_WAKE_EVERY_S", 60)  # at most one push per viewer and friend this often
+
 # -- Positions sent by the app
 MAX_ACCURACY_M: float = 50_000.0
 

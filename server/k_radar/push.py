@@ -1,21 +1,65 @@
-"""Pushes to the phones (K-Radar.md §2): «report now» and proximity alerts. Through ntfy in phase 4; until then,
-nothing is sent: the app reports on its own interval and gets its alerts in the answer to /location."""
+"""Pushes to the phones through ntfy (K-Radar.md §2): each phone listens to its own topic (devices.ntfy_topic) from
+its foreground service. Messages are small JSON objects:
 
+    {"t": "wake"}                                   report your position now (one fix)
+    {"t": "radar", "until": <unix s>}               someone has the radar open: CLOSE mode until then
+    {"t": "alert", "name": "Ana", "distance_m": 120} proximity alert
+
+Without a token in the settings nothing is sent, and each phone hears about things on its own report.
+"""
+
+import json
 import logging
+import sqlite3
+import urllib.request
+
+from . import config, db
 
 log = logging.getLogger("k_radar.push")
 
 
 def available() -> bool:
-    """Whether alerts can reach a phone now (otherwise each one hears about it on its own report)."""
-    return False
+    return bool(config.NTFY_TOKEN)
+
+
+def _topics(user_ids: list[int]) -> dict[int, str]:
+    if not user_ids:
+        return {}
+    conn: sqlite3.Connection = db.connect()
+    try:
+        marks = ",".join("?" * len(user_ids))
+        rows = conn.execute(f"SELECT user_id, ntfy_topic FROM devices WHERE user_id IN ({marks})", user_ids)
+        return {r["user_id"]: r["ntfy_topic"] for r in rows}
+    finally:
+        conn.close()
+
+
+def send(user_ids: list[int], message: dict) -> None:
+    if not available():
+        return
+    body = json.dumps(message).encode()
+    for uid, topic in _topics(user_ids).items():
+        req = urllib.request.Request(
+            f"{config.NTFY_URL}/{topic}", data=body, method="POST",
+            headers={"Authorization": f"Bearer {config.NTFY_TOKEN}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                r.read()
+        except Exception as e:  # noqa: BLE001 - a push that fails must never break the request
+            log.warning("push %s to user %d failed: %s", message.get("t"), uid, e)
 
 
 def wake(user_ids: list[int]) -> None:
     """Asks these phones to report their position now."""
-    if user_ids:
-        log.debug("wake %d phones (no push yet)", len(user_ids))
+    send(user_ids, {"t": "wake"})
+
+
+def radar(user_ids: list[int], until: int) -> None:
+    """Someone has the radar open on these phones: CLOSE until `until`."""
+    send(user_ids, {"t": "radar", "until": until})
 
 
 def alert(user_id: int, about_name: str, distance_m: float) -> None:
     """«<about_name> está cerca (~X m)» to this phone."""
+    send([user_id], {"t": "alert", "name": about_name, "distance_m": round(distance_m)})

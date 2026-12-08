@@ -196,3 +196,44 @@ def test_radar(client):
     loc(client, dan, 36.72, -4.42)
     assert [f["name"] for f in client.get(f"/radar?ids={dan['user_id']}", headers=auth(ana)).json()] == []
     assert client.get("/radar?ids=x", headers=auth(ana)).status_code == 422
+
+
+def test_push_config_and_radar_open(client, monkeypatch):
+    sent = []
+    monkeypatch.setattr(main.push, "send", lambda ids, msg: sent.append((sorted(ids), msg)))
+    ana, bea = pair(client)
+    assert client.get("/push", headers=auth(ana)).json() is None  # no ntfy configured
+    monkeypatch.setattr(config, "NTFY_TOKEN", "tk_server")
+    monkeypatch.setattr(config, "NTFY_APP_TOKEN", "tk_app")
+    p = client.get("/push", headers=auth(ana)).json()
+    assert p == {"url": config.NTFY_PUBLIC_URL, "topic": ana["ntfy_topic"], "token": "tk_app"}
+
+    main._radar_pushed.clear()
+    loc(client, ana, 36.72, -4.42)
+    loc(client, bea, 36.725, -4.42)  # ~550 m
+    sent.clear()
+    r = client.post("/radar/open", headers=auth(ana), json={"ids": []}).json()
+    assert r == {"boosted": [bea["user_id"]], "woken": []}
+    assert sent[0][0] == [bea["user_id"]] and sent[0][1]["t"] == "radar"
+    # -- Not again within a minute
+    assert client.post("/radar/open", headers=auth(ana), json={"ids": []}).json() == {"boosted": [], "woken": []}
+
+    main._radar_pushed.clear()
+    loc(client, bea, 36.82, -4.42)  # ~11 km: one report
+    assert client.post("/radar/open", headers=auth(ana), json={}).json() == {"boosted": [], "woken": [bea["user_id"]]}
+    main._radar_pushed.clear()
+    loc(client, bea, 51.5, -0.12)  # London: nobody is woken
+    assert client.post("/radar/open", headers=auth(ana), json={}).json() == {"boosted": [], "woken": []}
+
+
+def test_alert_pushed_to_the_other(client, monkeypatch):
+    sent = []
+    monkeypatch.setattr(main.push, "send", lambda ids, msg: sent.append((sorted(ids), msg)))
+    monkeypatch.setattr(config, "NTFY_TOKEN", "tk_server")
+    ana, bea = pair(client)
+    loc(client, ana, 36.72, -4.42)
+    r = loc(client, bea, 36.7209, -4.42)
+    assert [a["name"] for a in r["alerts"]] == ["Ana"]
+    assert ([ana["user_id"]], {"t": "alert", "name": "Bea", "distance_m": 100}) in sent
+    # -- Ana was told by push: not again on her own report
+    assert loc(client, ana, 36.72, -4.42)["alerts"] == []

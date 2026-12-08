@@ -314,6 +314,76 @@ def friends(user: User, conn: Conn) -> list[Friend]:
     return out
 
 
+class PushOut(BaseModel):
+    url: str
+    topic: str
+    token: str
+
+
+@app.get("/push")
+def push_config(user: User, conn: Conn) -> PushOut | None:
+    """Where this phone listens for pushes (ntfy): null if the server has none."""
+    if not (push.available() and config.NTFY_APP_TOKEN):
+        return None
+    topic = conn.execute("SELECT ntfy_topic FROM devices WHERE user_id = ?", (user,)).fetchone()["ntfy_topic"]
+    return PushOut(url=config.NTFY_PUBLIC_URL, topic=topic, token=config.NTFY_APP_TOKEN)
+
+
+class RadarOpenIn(BaseModel):
+    ids: list[int] = []
+
+
+class RadarOpenOut(BaseModel):
+    boosted: list[int] = []  # friends asked to go CLOSE (within NEAR_M)
+    woken: list[int] = []  # friends asked for one report (NEAR_M – RADAR_FAR_M)
+
+
+# -- (viewer, friend) -> last push for the radar (unix s): nobody can keep another phone busy
+_radar_pushed: dict[tuple[int, int], int] = {}
+
+
+@app.post("/radar/open")
+def radar_open(body: RadarOpenIn, user: User, conn: Conn) -> RadarOpenOut:
+    """
+    The radar is open on these friends (empty = all); the app calls this on opening it and every minute while it stays
+    open and in front (K-Radar.md §5.1, §5.4). Far (> RADAR_FAR_M): the last known position is enough. 1–50 km: one
+    report. Within 1 km: CLOSE for RADAR_BOOST_S, renewed by the next call.
+    """
+    me = conn.execute("SELECT lat, lon FROM positions WHERE user_id = ?", (user,)).fetchone()
+    out = RadarOpenOut()
+    if me is None:
+        return out
+    wanted = set(body.ids)
+    rows = conn.execute(
+        """
+        SELECT u.id, p.lat, p.lon
+        FROM pairs pr
+        JOIN users u ON u.id = CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END
+        JOIN settings s ON s.user_id = u.id AND s.ghost = 0
+        JOIN positions p ON p.user_id = u.id
+        WHERE pr.user_a = ? OR pr.user_b = ?
+        """,
+        (user, user, user),
+    ).fetchall()
+    t = now()
+    for r in rows:
+        if wanted and r["id"] not in wanted:
+            continue
+        if t - _radar_pushed.get((user, r["id"]), 0) < config.RADAR_WAKE_EVERY_S:
+            continue
+        d = geo.distance_m(me["lat"], me["lon"], r["lat"], r["lon"])
+        if d < config.NEAR_M:
+            out.boosted.append(r["id"])
+        elif d < config.RADAR_FAR_M:
+            out.woken.append(r["id"])
+        else:
+            continue
+        _radar_pushed[(user, r["id"])] = t
+    push.radar(out.boosted, t + config.RADAR_BOOST_S)
+    push.wake(out.woken)
+    return out
+
+
 class RadarFriend(BaseModel):
     id: int
     name: str
