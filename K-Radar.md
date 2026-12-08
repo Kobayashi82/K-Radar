@@ -296,6 +296,12 @@ se consigue la posición del otro:
 - Distancia aproximada por RSSI (suavizado con media móvil o filtro de Kalman), mostrada como "muy cerca / cerca / a unos metros".
 - Dirección: modo "buscar" en el que giras el móvil y ves la intensidad.
 - **Aceptación**: a menos de ~30 m, el radar pasa a mostrar la cercanía BLE de forma estable.
+- Hecho así (app 0.5.0): la ventana es `floor(unix / 600)` como 8 bytes big-endian (vector de prueba en
+  `app/src/test/.../BleIdsTest.kt`); las claves las da `GET /ble-keys` (solo las de los pares propios, sin los que
+  están en modo fantasma). El Bluetooth se enciende en `CLOSE` o con un radar abierto con alguien a menos de 1 km;
+  búsqueda rápida mientras está abierta la pantalla del radar o la de «Buscar». RSSI con un filtro de Kalman;
+  etiquetas: ≥ −62 dBm «muy cerca», ≥ −74 «cerca», ≥ −86 «a unos metros». «Buscar» guarda la señal por cada 20° de
+  rumbo y apunta al más fuerte (el cuerpo tapa la señal por detrás). Los umbrales se ajustan probándolo.
 
 ---
 
