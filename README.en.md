@@ -46,3 +46,7 @@ it leaves it. The closer you are, the finer it gets, and for the last few metres
 ## Status
 
 In development. The full specification and phases (in Spanish) are in [K-Radar.md](K-Radar.md).
+
+- **Get the app**: [radar.kobayashi82.net/app](https://radar.kobayashi82.net/app/). It updates itself afterwards.
+- **Layout**: `server/` (FastAPI; `server\desplegar.ps1` uploads it to the VPS) and `app/`
+  (Android; `app\compilar.ps1 -Publicar` builds and publishes).

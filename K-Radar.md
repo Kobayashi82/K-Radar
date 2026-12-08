@@ -61,6 +61,25 @@ App Android + servidor propio para ver a tus amigos emparejados en un **radar**
   - Sensor `TYPE_ROTATION_VECTOR` + `GeomagneticField` (declinación) para la brújula.
   - BLE (fase 6) con `BluetoothLeAdvertiser` / `BluetoothLeScanner`.
 
+### Distribución y actualizaciones de la app
+
+- Sin Play Store: el APK se descarga de **`https://radar.kobayashi82.net/app/`** (página, `K-Radar.apk` y
+  `version.json`, servidos por Caddy desde `/var/www/k-radar`).
+- **La app se actualiza sola**: al abrirse (como mucho cada 6 h, o con «Buscar» en Ajustes) lee `version.json` y,
+  si su `code` es mayor que el `versionCode` instalado, ofrece **Actualizar**: descarga el APK y se lo pasa al
+  instalador del sistema (`PackageInstaller`); Android pide confirmarlo. Permiso `REQUEST_INSTALL_PACKAGES`.
+- La versión está en `app/version.txt` (`1.2.3` → `versionCode` 10203). Publicar: `app\compilar.ps1 -Publicar`.
+- **La firma** (`app/keystore/`, fuera de git) se crea la primera vez y va a Vaultwarden: sin ella no se puede
+  actualizar la app instalada.
+
+### Despliegue del servidor
+
+- `server\desplegar.ps1` (desde el PC): tests, sube el código a `/opt/k-radar`, `uv sync` y reinicia `k-radar`.
+- Lo de alrededor (usuario `kradar`, servicio OpenRC, bloque de Caddy, `/etc/k-radar/k-radar.conf` con el secreto de
+  registro, copias) lo pone el `install.sh` de KobaNet con `RADAR=yes` (KobaNet `docs/RADAR.md`).
+- El primer usuario se registra con el secreto (`KRADAR_REGISTER_SECRET`) escrito en el campo del código de
+  invitación; los demás, con una invitación.
+
 ---
 
 ## 3. Modelo de datos (servidor)

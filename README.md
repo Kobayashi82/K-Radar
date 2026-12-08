@@ -47,3 +47,7 @@ hasta que sale de ella. Cuanto más cerca estáis, más se afina, y en los últi
 ## Estado
 
 En desarrollo. La especificación completa y las fases están en [K-Radar.md](K-Radar.md).
+
+- **Descargar la app**: [radar.kobayashi82.net/app](https://radar.kobayashi82.net/app/). Después se actualiza sola.
+- **Estructura**: `server/` (FastAPI; `server\desplegar.ps1` lo sube al VPS) y `app/` (Android;
+  `app\compilar.ps1 -Publicar` compila y publica).
