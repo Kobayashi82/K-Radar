@@ -12,7 +12,7 @@ import java.net.URLEncoder
 /** A failed call, with a message for the user (Spanish) and the HTTP status (0 = no connection). */
 class ApiException(val status: Int, message: String) : Exception(message)
 
-data class Account(val userId: Long, val token: String, val ntfyTopic: String, val pairedWith: Long?)
+data class Account(val userId: Long, val token: String, val ntfyTopic: String, val pairedWith: Long?, val moved: Boolean)
 data class Invite(val code: String, val expiresAt: Long)
 data class Friend(
     val id: Long,
@@ -46,18 +46,25 @@ data class LocationResult(
 class Api(private val token: () -> String?) {
 
     suspend fun register(name: String, invite: String?, secret: String?): Account {
-        val body = JSONObject().put("name", name)
+        val body = JSONObject().put("name", name.trim())
         if (!invite.isNullOrBlank()) body.put("invite", invite.trim())
         if (!secret.isNullOrBlank()) body.put("secret", secret.trim())
         val j = call("POST", "/register", body) as JSONObject
         return Account(
             j.getLong("user_id"), j.getString("token"), j.getString("ntfy_topic"),
             if (j.isNull("paired_with")) null else j.getLong("paired_with"),
+            j.optBoolean("moved"),
         )
     }
 
     suspend fun createInvite(): Invite {
         val j = call("POST", "/invites") as JSONObject
+        return Invite(j.getString("code"), j.getLong("expires_at"))
+    }
+
+    /** A one-use code to move this account to another phone (entered there instead of an invite). */
+    suspend fun createTransfer(): Invite {
+        val j = call("POST", "/transfer") as JSONObject
         return Invite(j.getString("code"), j.getLong("expires_at"))
     }
 
@@ -175,8 +182,8 @@ class Api(private val token: () -> String?) {
     private fun messageFor(status: Int, path: String): String = when {
         status == 429 -> "Demasiados intentos. Espera unos minutos"
         status == 401 -> "Este móvil ya no está registrado"
-        path == "/register" && status == 403 -> "El código de invitación no vale (o ha caducado)"
-        path == "/register" && status == 422 -> "Revisa el nombre (máximo 40 letras)"
+        path == "/register" && status == 403 -> "El código no vale (o ha caducado)"
+        path == "/register" && status == 422 -> "Escribe tu nombre (máximo 40 letras)"
         path.startsWith("/invites/") && status == 404 -> "El código no vale o ha caducado"
         path.startsWith("/invites/") && status == 400 -> "Ese código es tuyo: dáselo a tu amigo"
         else -> "Error del servidor ($status)"

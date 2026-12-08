@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) handleLink(intent)
         setContent {
             RadarTheme {
                 val ui by vm.ui.collectAsState()
@@ -54,6 +55,19 @@ class MainActivity : ComponentActivity() {
                 App(vm, ui, update, onInstallUpdate = ::onInstallUpdate, onAllowLocation = ::askLocation)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    /** radar.<dominio>/i/<código>: an invite link (App Link). */
+    private fun handleLink(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (intent.action != Intent.ACTION_VIEW) return
+        vm.openLink(net.kobayashi82.radar.ui.codeFrom(uri.toString()))
+        intent.data = null
     }
 
     override fun onResume() {

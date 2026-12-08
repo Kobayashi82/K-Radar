@@ -67,8 +67,23 @@ if ($Publicar -or $SoloPublicar) {
 	if ($LASTEXITCODE) { throw 'No se pudo subir el APK' }
 	scp -q $tmp VPS:/tmp/k-radar-version.json
 	if ($LASTEXITCODE) { throw 'No se pudo subir version.json' }
+	# -- assetlinks.json: Android checks it to let the app open the invite links (radar.<dominio>/i/<código>)
+	$jdk = [Environment]::GetEnvironmentVariable('JAVA_HOME', 'User')
+	$props = Get-Content (Join-Path $PSScriptRoot 'keystore\keystore.properties')
+	$storePass = ($props | Where-Object { $_ -like 'storePassword=*' }) -replace '^storePassword=', ''
+	$line = & "$jdk\bin\keytool.exe" -list -v -keystore (Join-Path $PSScriptRoot 'keystore\k-radar.jks') -alias k-radar -storepass $storePass |
+		Select-String 'SHA256:' | Select-Object -First 1
+	if (-not $line) { throw 'No se pudo leer la huella de la firma' }
+	$fingerprint = ($line.ToString() -split 'SHA256:')[1].Trim()
+	$links = '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app",' +
+		'"package_name":"net.kobayashi82.radar","sha256_cert_fingerprints":["' + $fingerprint + '"]}}]'
+	$linksTmp = Join-Path $env:TEMP 'k-radar-assetlinks.json'
+	[IO.File]::WriteAllText($linksTmp, $links, (New-Object Text.UTF8Encoding $false))
+	scp -q $linksTmp VPS:/tmp/k-radar-assetlinks.json
+	if ($LASTEXITCODE) { throw 'No se pudo subir assetlinks.json' }
+	Remove-Item $linksTmp
 	# -- Primero el APK y después version.json: nadie ve la versión nueva antes de que esté su APK
-	ssh VPS 'doas install -m 644 /tmp/K-Radar.apk /var/www/k-radar/K-Radar.apk && doas install -m 644 /tmp/k-radar-version.json /var/www/k-radar/version.json && rm -f /tmp/K-Radar.apk /tmp/k-radar-version.json'
+	ssh VPS 'doas install -m 644 /tmp/K-Radar.apk /var/www/k-radar/K-Radar.apk && doas install -m 644 /tmp/k-radar-version.json /var/www/k-radar/version.json && doas install -m 644 /tmp/k-radar-assetlinks.json /var/www/k-radar/assetlinks.json && rm -f /tmp/K-Radar.apk /tmp/k-radar-version.json /tmp/k-radar-assetlinks.json'
 	if ($LASTEXITCODE) { throw 'No se pudo instalar en /var/www/k-radar' }
 	Remove-Item $tmp
 	Write-Host "Publicado: K-Radar $Version en https://radar.kobayashi82.net/app" -ForegroundColor Green

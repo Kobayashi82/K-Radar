@@ -42,6 +42,10 @@ data class UiState(
     /** Friends heard over Bluetooth now, and how Bluetooth is doing (phase 6). */
     val ble: Map<Long, Ble.Reading> = emptyMap(),
     val bleState: Ble.State = Ble.State(),
+    /** A code that came in a link (radar.<dominio>/i/<código>) or a QR, waiting to be used. */
+    val pendingCode: String? = null,
+    /** «Pasar a otro móvil»: the code for the new phone. */
+    val transfer: Invite? = null,
     /** «Buscar»: the friend being looked for. */
     val findId: Long? = null,
     /** A message for the snackbar, shown once. */
@@ -85,7 +89,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val isInvite = clean.replace("-", "").replace(" ", "").length <= 10
         val account = api.register(name.trim(), if (isInvite) clean else null, if (isInvite) null else clean)
         store.saveAccount(account.userId, account.token, account.ntfyTopic)
-        _ui.update { it.copy(registered = true) }
+        _ui.update { it.copy(registered = true, pendingCode = null) }
+        if (account.moved) say("Cuenta recuperada: tus amigos siguen aquí")
         loadAll()
         permissionChanged()
     }
@@ -110,6 +115,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeInvite() = _ui.update { it.copy(invite = null) }
+
+    /** An invite link opened the app (or a QR was read): use the code. */
+    fun openLink(code: String) = _ui.update { it.copy(pendingCode = code, screen = Screen.Main) }
+
+    fun codeUsed() = _ui.update { it.copy(pendingCode = null) }
+
+    fun createTransfer() = run {
+        val t = api.createTransfer()
+        _ui.update { it.copy(transfer = t) }
+    }
+
+    fun closeTransfer() = _ui.update { it.copy(transfer = null) }
 
     fun acceptInvite(code: String, done: () -> Unit) = run {
         val name = api.acceptInvite(code)

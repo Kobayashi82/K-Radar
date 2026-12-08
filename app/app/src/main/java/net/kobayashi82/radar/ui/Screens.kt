@@ -95,7 +95,7 @@ fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () 
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         when {
-            !ui.registered -> RegisterScreen(ui.busy) { name, code -> vm.register(name, code) }
+            !ui.registered -> RegisterScreen(ui.busy, ui.pendingCode, onScanError = { vm.say(it) }) { name, code -> vm.register(name, code) }
             ui.screen == Screen.Radar -> RadarScreen(vm, ui)
             ui.screen == Screen.Setup -> SetupScreen(vm)
             ui.screen == Screen.Diagnostics -> DiagnosticsScreen(vm, ui)
@@ -110,9 +110,11 @@ fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () 
 // ── registration ─────────────────────────────────────────────────────
 
 @Composable
-private fun RegisterScreen(busy: Boolean, onRegister: (String, String) -> Unit) {
+private fun RegisterScreen(busy: Boolean, linkCode: String?, onScanError: (String) -> Unit, onRegister: (String, String) -> Unit) {
+    val context = LocalContext.current
     var name by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(linkCode) { if (linkCode != null) code = linkCode }
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()
             .verticalScroll(rememberScrollState()).padding(24.dp),
@@ -132,18 +134,31 @@ private fun RegisterScreen(busy: Boolean, onRegister: (String, String) -> Unit) 
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
         )
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = code, onValueChange = { code = it.trim() },
-            label = { Text("Código de invitación") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+        CodeField(code, { code = it }, "Código de invitación", onScan = { scanQr(context, { code = it }, onScanError) })
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "¿Vienes de otro móvil? Escribe aquí el código de «Pasar a otro móvil» (Ajustes del antiguo): " +
+                "conservas tu nombre y tus amigos.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(20.dp))
         Button(
             onClick = { onRegister(name, code) },
-            enabled = !busy && name.isNotBlank() && code.isNotBlank(),
+            enabled = !busy && code.isNotBlank(),
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) { Text(if (busy) "Entrando…" else "Entrar") }
     }
+}
+
+/** A code field with a button to read it from a QR. */
+@Composable
+private fun CodeField(value: String, onChange: (String) -> Unit, label: String, onScan: () -> Unit) {
+    OutlinedTextField(
+        value = value, onValueChange = { onChange(it.trim().uppercase().take(40)) },
+        label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+        trailingIcon = { TextButton(onClick = onScan) { Text("QR") } },
+    )
 }
 
 // ── main: the friends ────────────────────────────────────────────────
@@ -214,10 +229,24 @@ private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onIns
         }
     }
 
-    ui.invite?.let { InviteDialog(it, onClose = { vm.closeInvite() }) }
-    if (accepting) {
-        AcceptDialog(busy = ui.busy, onAccept = { code -> vm.acceptInvite(code) { accepting = false } }) {
+    ui.invite?.let {
+        CodeDialog(
+            it, "Tu código de invitación",
+            "Que lo escanee o lo escriba en «Tengo un código». Si aún no tiene la app, el QR o el enlace le llevan a " +
+                "descargarla, con el código a la vista.",
+            share = { code -> "Únete a mi K-Radar: ${inviteLink(it.code)} (código $code, vale 10 minutos)" },
+            onClose = { vm.closeInvite() },
+        )
+    }
+    val linkCode = ui.pendingCode
+    if (accepting || linkCode != null) {
+        AcceptDialog(
+            busy = ui.busy, initial = linkCode ?: "",
+            onAccept = { code -> vm.acceptInvite(code) { accepting = false; vm.codeUsed() } },
+            onScanError = { vm.say(it) },
+        ) {
             accepting = false
+            vm.codeUsed()
         }
     }
 }
@@ -361,8 +390,9 @@ private fun GhostBanner(onTurnOff: () -> Unit) {
     }
 }
 
+/** A one-use code with its QR and countdown: an invite, or the transfer to another phone. */
 @Composable
-private fun InviteDialog(invite: Invite, onClose: () -> Unit) {
+private fun CodeDialog(invite: Invite, title: String, explanation: String, share: (String) -> String, onClose: () -> Unit) {
     val context = LocalContext.current
     var left by remember { mutableStateOf(invite.expiresAt - System.currentTimeMillis() / 1000) }
     LaunchedEffect(invite) {
@@ -374,34 +404,33 @@ private fun InviteDialog(invite: Invite, onClose: () -> Unit) {
     val code = formatCode(invite.code)
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Tu código de invitación") },
+        title = { Text(title) },
         text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    code, fontFamily = FontFamily.Monospace, fontSize = 34.sp, fontWeight = FontWeight.Bold,
-                    color = if (left > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            ) {
+                if (left > 0) QrCode(inviteLink(invite.code), 180.dp)
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    if (left > 0) "Vale para una persona durante ${left / 60}:${"%02d".format(left % 60)}"
-                    else "Ha caducado: pide otro",
+                    code, fontFamily = FontFamily.Monospace, fontSize = 32.sp, fontWeight = FontWeight.Bold,
+                    color = if (left > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    if (left > 0) "Vale una vez durante ${left / 60}:${"%02d".format(left % 60)}" else "Ha caducado: pide otro",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Si aún no tiene la app, que la descargue de ${Config.SERVER_URL.removePrefix("https://")}/app " +
-                        "y entre con este código.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
+                    explanation, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                 )
             }
         },
         confirmButton = {
             TextButton(enabled = left > 0, onClick = {
-                val text = "Únete a mi K-Radar con el código $code (vale 10 minutos). " +
-                    "La app: ${Config.SERVER_URL}/app"
                 context.startActivity(
-                    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null),
+                    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, share(code)), null),
                 )
             }) {
                 Icon(Icons.Filled.Share, contentDescription = null)
@@ -414,20 +443,15 @@ private fun InviteDialog(invite: Invite, onClose: () -> Unit) {
 }
 
 @Composable
-private fun AcceptDialog(busy: Boolean, onAccept: (String) -> Unit, onClose: () -> Unit) {
-    var code by rememberSaveable { mutableStateOf("") }
+private fun AcceptDialog(busy: Boolean, initial: String, onAccept: (String) -> Unit, onScanError: (String) -> Unit, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var code by rememberSaveable(initial) { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Código de un amigo") },
-        text = {
-            OutlinedTextField(
-                value = code, onValueChange = { code = it.uppercase().take(12) },
-                label = { Text("Código") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-            )
-        },
+        text = { CodeField(code, { code = it }, "Código", onScan = { scanQr(context, { code = it }, onScanError) }) },
         confirmButton = {
-            TextButton(enabled = !busy && code.isNotBlank(), onClick = { onAccept(code) }) { Text("Emparejar") }
+            TextButton(enabled = !busy && code.isNotBlank(), onClick = { onAccept(codeFrom(code)) }) { Text("Emparejar") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
     )
@@ -506,6 +530,14 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
                 )
             }
 
+            item {
+                SettingRow(
+                    title = "Pasar a otro móvil",
+                    subtitle = "Un código para entrar en el nuevo con tu nombre y tus amigos; este dejará de funcionar",
+                    trailing = { TextButton(onClick = { vm.createTransfer() }, enabled = !ui.busy) { Text("Código") } },
+                )
+            }
+
             item { Section("La app") }
             item {
                 val status = when (update) {
@@ -523,6 +555,16 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
                 )
             }
         }
+    }
+
+    ui.transfer?.let {
+        CodeDialog(
+            it, "Pasar a otro móvil",
+            "En el móvil nuevo, instala K-Radar y escribe este código (o escanea el QR) donde pide el código de " +
+                "invitación. Al entrar allí, este móvil dejará de funcionar.",
+            share = { code -> "Mi código para pasar K-Radar al móvil nuevo: $code" },
+            onClose = { vm.closeTransfer() },
+        )
     }
 
     if (renaming) {
