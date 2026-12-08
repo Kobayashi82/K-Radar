@@ -1,5 +1,6 @@
 """K-Radar API (phase 1: registration, invites, pairing, friends, settings)."""
 
+import base64
 import hashlib
 import hmac
 import secrets
@@ -312,6 +313,30 @@ def friends(user: User, conn: Conn) -> list[Friend]:
                 f.accuracy_m = r["accuracy_m"]
         out.append(f)
     return out
+
+
+class BleKey(BaseModel):
+    friend_id: int
+    key: str  # base64 of the pair's 32-byte key
+
+
+@app.get("/ble-keys")
+def ble_keys(user: User, conn: Conn) -> list[BleKey]:
+    """
+    The Bluetooth key of each pair this user is in (K-Radar.md phase 6): both phones of a pair advertise and look for
+    HMAC-SHA256(key, window of 10 min) as a service UUID. Only the two members of a pair ever get its key. Friends in
+    ghost mode are left out (they don't advertise either).
+    """
+    rows = conn.execute(
+        """
+        SELECT CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END AS friend_id, pr.ble_key
+        FROM pairs pr
+        JOIN settings s ON s.user_id = CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END AND s.ghost = 0
+        WHERE pr.user_a = ? OR pr.user_b = ?
+        """,
+        (user, user, user, user),
+    ).fetchall()
+    return [BleKey(friend_id=r["friend_id"], key=base64.b64encode(r["ble_key"]).decode()) for r in rows]
 
 
 class PushOut(BaseModel):

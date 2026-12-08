@@ -237,3 +237,17 @@ def test_alert_pushed_to_the_other(client, monkeypatch):
     assert ([ana["user_id"]], {"t": "alert", "name": "Bea", "distance_m": 100}) in sent
     # -- Ana was told by push: not again on her own report
     assert loc(client, ana, 36.72, -4.42)["alerts"] == []
+
+
+def test_ble_keys(client):
+    import base64
+
+    ana, bea = pair(client)
+    cris = register(client, "Cris", secret=SECRET)
+    ka = client.get("/ble-keys", headers=auth(ana)).json()
+    kb = client.get("/ble-keys", headers=auth(bea)).json()
+    assert [k["friend_id"] for k in ka] == [bea["user_id"]] and [k["friend_id"] for k in kb] == [ana["user_id"]]
+    assert ka[0]["key"] == kb[0]["key"] and len(base64.b64decode(ka[0]["key"])) == 32
+    assert client.get("/ble-keys", headers=auth(cris)).json() == []  # not paired: nothing
+    client.put("/settings", headers=auth(bea), json={"ghost": True})
+    assert client.get("/ble-keys", headers=auth(ana)).json() == []
