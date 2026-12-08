@@ -197,6 +197,11 @@ secuencias aleatorias de movimientos de N usuarios simulados, incluido el caso d
 - Si `d(A,B) > EXIT` → `armed = true`.
 - Se evalúa en ambas direcciones (A→B y B→A).
 - Si B está en modo fantasma, A no recibe aviso ni ve a B en el radar.
+- **Solo con posiciones frescas y precisas** de los dos (menos de 30 s y menos de 100 m de error,
+  `ALERT_FRESH_S` y `ALERT_MAX_ACC_M`). Si la del otro es vieja o de wifi, se le despierta y decide su informe; si la
+  propia es de wifi, decide la siguiente (a menos de 300 m se pasa a `CLOSE`, con GPS). Sin esto el simulador daba
+  avisos con los amigos a 800 m de verdad.
+- Hasta que haya push (fase 4), cada uno recibe su aviso en la respuesta a su propio `/location`.
 
 ### 5.4 Radar a cualquier distancia
 
