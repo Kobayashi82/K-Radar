@@ -14,8 +14,8 @@ if ($LASTEXITCODE) { throw 'Fallan los tests: no se despliega' }
 
 Write-Host '== Subir ==' -ForegroundColor Cyan
 $tar = Join-Path $env:TEMP 'k-radar-server.tar'
-# -- tar de Windows (bsdtar): solo el código, sin cachés de Python
-tar --exclude '__pycache__' -cf $tar pyproject.toml uv.lock k_radar
+# -- El tar de Windows (bsdtar; el de Git Bash no entiende C:\...): solo el código, sin cachés de Python
+& "$env:SystemRoot\System32	ar.exe" --exclude '__pycache__' -cf $tar pyproject.toml uv.lock k_radar
 if ($LASTEXITCODE) { throw 'No se pudo empaquetar' }
 scp -q $tar VPS:/tmp/k-radar-server.tar
 if ($LASTEXITCODE) { throw 'No se pudo subir' }

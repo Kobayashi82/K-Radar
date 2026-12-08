@@ -314,6 +314,38 @@ def friends(user: User, conn: Conn) -> list[Friend]:
     return out
 
 
+class RadarFriend(BaseModel):
+    id: int
+    name: str
+    lat: float
+    lon: float
+    accuracy_m: float
+    ts: int
+
+
+@app.get("/radar")
+def radar(user: User, conn: Conn, ids: str = "") -> list[RadarFriend]:
+    """Last positions of the chosen friends (`ids=1,2`; empty = all), for the radar screen: the app works out
+    distance and direction from its own fresh fix. Friends in ghost mode or never located are left out."""
+    try:
+        wanted = {int(x) for x in ids.split(",") if x.strip()}
+    except ValueError:
+        raise HTTPException(422, "ids: numbers separated by commas")
+    rows = conn.execute(
+        """
+        SELECT u.id, u.name, p.lat, p.lon, p.accuracy_m, p.ts
+        FROM pairs pr
+        JOIN users u ON u.id = CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END
+        JOIN settings s ON s.user_id = u.id AND s.ghost = 0
+        JOIN positions p ON p.user_id = u.id
+        WHERE pr.user_a = ? OR pr.user_b = ?
+        ORDER BY u.name COLLATE NOCASE
+        """,
+        (user, user, user),
+    ).fetchall()
+    return [RadarFriend(**dict(r)) for r in rows if not wanted or r["id"] in wanted]
+
+
 @app.delete("/friends/{friend_id}", status_code=204)
 def unpair(friend_id: int, user: User, conn: Conn) -> None:
     a, b = pair_key(user, friend_id)

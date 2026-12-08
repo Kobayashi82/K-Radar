@@ -178,3 +178,21 @@ def test_location_validation(client):
     ana, _ = pair(client)
     for body in ({"lat": 91, "lon": 0, "accuracy_m": 10}, {"lat": 0, "lon": 0, "accuracy_m": 0}):
         assert client.post("/location", headers=auth(ana), json=body).status_code == 422
+
+
+def test_radar(client):
+    ana, bea = pair(client)
+    code = client.post("/invites", headers=auth(ana)).json()["code"]
+    cris = register(client, "Cris", invite=code)
+    loc(client, bea, 36.73, -4.42, acc=12)
+    r = client.get("/radar", headers=auth(ana)).json()
+    assert [(f["name"], f["accuracy_m"]) for f in r] == [("Bea", 12)]  # Cris never located
+    loc(client, cris, 36.74, -4.42)
+    assert [f["name"] for f in client.get(f"/radar?ids={cris['user_id']}", headers=auth(ana)).json()] == ["Cris"]
+    client.put("/settings", headers=auth(bea), json={"ghost": True})
+    assert [f["name"] for f in client.get("/radar", headers=auth(ana)).json()] == ["Cris"]
+    # -- Not a friend: never there
+    dan = register(client, "Dan", secret=SECRET)
+    loc(client, dan, 36.72, -4.42)
+    assert [f["name"] for f in client.get(f"/radar?ids={dan['user_id']}", headers=auth(ana)).json()] == []
+    assert client.get("/radar?ids=x", headers=auth(ana)).status_code == 422
