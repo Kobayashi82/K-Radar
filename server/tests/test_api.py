@@ -115,3 +115,66 @@ def test_ghost_hides_everything_but_name(client):
 def test_bad_names(client):
     assert client.post("/register", json={"name": "   ", "secret": SECRET}).status_code == 422
     assert client.post("/register", json={"name": "x" * 41, "secret": SECRET}).status_code == 422
+
+
+def pair(client):
+    ana = register(client, "Ana", secret=SECRET)
+    code = client.post("/invites", headers=auth(ana)).json()["code"]
+    bea = register(client, "Bea", invite=code)
+    return ana, bea
+
+
+def loc(client, user, lat, lon, acc=10):
+    r = client.post("/location", headers=auth(user), json={"lat": lat, "lon": lon, "accuracy_m": acc})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_location_modes_and_alerts(client):
+    ana, bea = pair(client)
+    # -- Alone (Bea never reported): a big fence
+    r = loc(client, ana, 36.72, -4.42)
+    assert r["mode"] == "FENCE" and r["fence"]["radius_m"] >= 150 and r["alerts"] == []
+    # -- Bea 50 km away: FENCE too, and both see the distance
+    r = loc(client, bea, 37.17, -4.42)
+    assert r["mode"] == "FENCE"
+    f = client.get("/friends", headers=auth(ana)).json()[0]
+    assert 49_000 < f["distance_m"] < 51_000 and f["bearing_deg"] < 1
+    # -- Bea arrives next to Ana (both precise and fresh): Bea is told now, Ana on her own next report (no push yet)
+    r = loc(client, bea, 36.7209, -4.42)
+    assert r["mode"] == "CLOSE" and r["fence"] is None and r["high_accuracy"]
+    assert [(a["name"], a["distance_m"]) for a in r["alerts"]] == [("Ana", 100)]
+    r = loc(client, ana, 36.72, -4.42)
+    assert r["mode"] == "CLOSE"
+    assert [a["name"] for a in r["alerts"]] == ["Bea"]
+    # -- Once only, until they are more than ALERT_EXIT_M apart
+    assert loc(client, bea, 36.7209, -4.42)["alerts"] == []
+    assert loc(client, ana, 36.72, -4.42)["alerts"] == []
+    loc(client, bea, 36.74, -4.42)  # 2.2 km
+    assert [a["name"] for a in loc(client, bea, 36.7205, -4.42)["alerts"]] == ["Ana"]
+
+
+def test_location_rough_fix_asks_for_gps(client):
+    ana, bea = pair(client)
+    loc(client, bea, 36.72, -4.42)
+    r = loc(client, ana, 36.76, -4.42, acc=1500)  # ~4.4 km, wifi-grade fix: no fence fits
+    assert r["mode"] == "NEAR" and r["high_accuracy"] and r["interval_s"] == config.RETRY_HIGH_ACCURACY_S
+
+
+def test_ghost_forgets_position(client):
+    ana, bea = pair(client)
+    loc(client, ana, 36.72, -4.42)
+    loc(client, bea, 36.73, -4.42)
+    client.put("/settings", headers=auth(bea), json={"ghost": True})
+    assert loc(client, bea, 36.73, -4.42)["mode"] == "GHOST"
+    assert client.get("/friends", headers=auth(ana)).json()[0]["distance_m"] is None
+    conn = db.connect()
+    assert conn.execute("SELECT COUNT(*) FROM positions WHERE user_id = ?", (bea["user_id"],)).fetchone()[0] == 0
+    # -- Ana's fence no longer counts Bea
+    assert loc(client, ana, 36.72, -4.42)["fence"]["radius_m"] == config.FENCE_MAX_BASE_M
+
+
+def test_location_validation(client):
+    ana, _ = pair(client)
+    for body in ({"lat": 91, "lon": 0, "accuracy_m": 10}, {"lat": 0, "lon": 0, "accuracy_m": 0}):
+        assert client.post("/location", headers=auth(ana), json=body).status_code == 422

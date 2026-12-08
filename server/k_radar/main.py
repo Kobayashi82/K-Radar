@@ -12,7 +12,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
-from . import __version__, config, db, geo
+from . import __version__, config, db, fence, geo, push
 from .ratelimit import FailureLimiter
 
 
@@ -174,6 +174,32 @@ class SettingsOut(BaseModel):
     ghost: bool
 
 
+class LocationIn(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    accuracy_m: float = Field(gt=0, le=config.MAX_ACCURACY_M)
+
+
+class FenceOut(BaseModel):
+    lat: float
+    lon: float
+    radius_m: float
+
+
+class AlertOut(BaseModel):
+    friend_id: int
+    name: str
+    distance_m: float
+
+
+class LocationOut(BaseModel):
+    mode: str  # FENCE, NEAR, CLOSE, or GHOST (nothing is shared)
+    fence: FenceOut | None = None
+    interval_s: int
+    high_accuracy: bool = False
+    alerts: list[AlertOut] = []
+
+
 class Health(BaseModel):
     ok: bool = True
     version: str = Field(default=__version__)
@@ -308,6 +334,86 @@ def read_settings(conn: sqlite3.Connection, user: int) -> SettingsOut:
     return SettingsOut(user_id=r["id"], name=r["name"], ghost=bool(r["ghost"]))
 
 
+def forget_position(conn: sqlite3.Connection, user: int) -> None:
+    conn.execute("DELETE FROM positions WHERE user_id = ?", (user,))
+    conn.execute("DELETE FROM fences WHERE user_id = ?", (user,))
+
+
+@app.post("/location")
+def location(body: LocationIn, user: User, conn: Conn) -> LocationOut:
+    """A new position: returns the mode, the geofence and the interval (K-Radar.md §5), and the alerts for this user."""
+    t = now()
+    with db.transaction(conn):
+        if conn.execute("SELECT ghost FROM settings WHERE user_id = ?", (user,)).fetchone()["ghost"]:
+            forget_position(conn, user)
+            return LocationOut(mode="GHOST", interval_s=config.HEARTBEAT_S)
+
+        rows = conn.execute(
+            """
+            SELECT u.id, u.name, p.lat, p.lon, p.accuracy_m, p.ts,
+                   f.lat AS f_lat, f.lon AS f_lon, f.acc_m AS f_acc, f.mode, f.radius_m, f.interval_s
+            FROM pairs pr
+            JOIN users u ON u.id = CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END
+            JOIN settings s ON s.user_id = u.id AND s.ghost = 0
+            JOIN positions p ON p.user_id = u.id
+            JOIN fences f ON f.user_id = u.id
+            WHERE pr.user_a = ? OR pr.user_b = ?
+            """,
+            (user, user, user),
+        ).fetchall()
+        friends = [
+            fence.State(r["id"], r["f_lat"], r["f_lon"], r["f_acc"], r["mode"], r["radius_m"], r["interval_s"])
+            for r in rows
+        ]
+        me = fence.State(user, body.lat, body.lon, body.accuracy_m, fence.NEAR)
+        d = fence.decide(me, friends)
+
+        conn.execute(
+            "INSERT OR REPLACE INTO positions (user_id, lat, lon, accuracy_m, ts) VALUES (?, ?, ?, ?, ?)",
+            (user, body.lat, body.lon, body.accuracy_m, t),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO fences (user_id, lat, lon, radius_m, mode, ts, acc_m, interval_s) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (user, body.lat, body.lon, d.radius, d.mode, t, body.accuracy_m,
+             None if d.mode == fence.FENCE else d.interval_s),
+        )
+
+        # -- Alerts (§5.3), with the hysteresis state of every pair involved
+        ids = [r["id"] for r in rows]
+        armed = {}
+        if ids:
+            marks = ",".join("?" * len(ids))
+            for r in conn.execute(
+                f"SELECT user_id, other_id, armed FROM alert_state WHERE (user_id = ? AND other_id IN ({marks})) "
+                f"OR (other_id = ? AND user_id IN ({marks}))",
+                (user, *ids, user, *ids),
+            ):
+                armed[(r["user_id"], r["other_id"])] = bool(r["armed"])
+        known = {r["id"]: (r["lat"], r["lon"], r["accuracy_m"], r["ts"]) for r in rows}
+        alerts, refresh = fence.proximity(user, (body.lat, body.lon, body.accuracy_m), known, t, armed, push.available())
+        conn.executemany(
+            "INSERT OR REPLACE INTO alert_state (user_id, other_id, armed) VALUES (?, ?, ?)",
+            [(a, b, int(v)) for (a, b), v in armed.items()],
+        )
+
+    names = {r["id"]: r["name"] for r in rows}
+    my_name = None
+    for a in alerts:
+        if a.to != user:
+            my_name = my_name or conn.execute("SELECT name FROM users WHERE id = ?", (user,)).fetchone()["name"]
+            push.alert(a.to, my_name, a.distance_m)
+    push.wake(sorted(set(d.wake) | set(refresh)))
+    return LocationOut(
+        mode=d.mode,
+        fence=FenceOut(lat=body.lat, lon=body.lon, radius_m=round(d.radius, 1)) if d.radius else None,
+        interval_s=d.interval_s,
+        high_accuracy=d.high_accuracy or d.mode == fence.CLOSE,
+        alerts=[AlertOut(friend_id=a.about, name=names[a.about], distance_m=round(a.distance_m)) for a in alerts
+                if a.to == user],
+    )
+
+
 @app.get("/settings")
 def get_settings(user: User, conn: Conn) -> SettingsOut:
     return read_settings(conn, user)
@@ -320,6 +426,9 @@ def put_settings(body: SettingsIn, user: User, conn: Conn) -> SettingsOut:
             conn.execute("UPDATE users SET name = ? WHERE id = ?", (body.name, user))
         if body.ghost is not None:
             conn.execute("UPDATE settings SET ghost = ? WHERE user_id = ?", (int(body.ghost), user))
+            # -- Ghost: the last position goes too (nobody sees it, and the fences of the others no longer count it)
+            if body.ghost:
+                forget_position(conn, user)
     return read_settings(conn, user)
 
 

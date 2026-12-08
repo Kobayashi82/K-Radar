@@ -1,0 +1,193 @@
+import math
+import random
+import sys
+from pathlib import Path
+
+import pytest
+
+from k_radar import fence, geo
+from k_radar.fence import CLOSE, FENCE, NEAR, State
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sim"))
+import engine  # noqa: E402
+
+P = fence.DEFAULT
+MALAGA = (36.7213, -4.4214)
+LONDON = (51.5072, -0.1276)
+
+
+def offset(lat: float, lon: float, east_m: float, north_m: float) -> tuple[float, float]:
+    return lat + north_m / 111_320, lon + east_m / (111_320 * math.cos(math.radians(lat)))
+
+
+def check_invariant(states: dict[int, State], pending: set[int]) -> None:
+    ids = sorted(states)
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            sa, sb = states[a], states[b]
+            if FENCE not in (sa.mode, sb.mode):
+                continue
+            if (sa.mode == FENCE and a in pending) or (sb.mode == FENCE and b in pending):
+                continue
+            assert fence.holds(sa, sb), (sa, sb, fence.slack(sa, sb, P))
+
+
+# ── modes ────────────────────────────────────────────────────────────
+
+
+def test_alone_gets_a_big_fence():
+    d = fence.decide(State(1, *MALAGA, 20, NEAR), [])
+    assert d.mode == FENCE and d.radius == P.fence_max_base and d.interval_s == P.heartbeat_s
+
+
+def test_modes_by_distance():
+    me = State(1, *MALAGA, 10, NEAR)
+    for dist, mode in ((100, CLOSE), (600, NEAR)):
+        friend = State(2, *offset(*MALAGA, dist, 0), 10, NEAR)
+        d = fence.decide(me, [friend])
+        assert d.mode == mode and d.radius is None
+        assert d.interval_s == P.interval(mode)
+
+
+def test_london_fence_is_large():
+    d = fence.decide(State(1, *MALAGA, 50, NEAR), [State(2, *LONDON, 50, FENCE, 20_000)])
+    assert d.mode == FENCE
+    assert d.radius == pytest.approx(geo.distance_m(*MALAGA, *LONDON) / P.fence_max_div)
+    assert d.radius > 80_000
+
+
+def test_poor_accuracy_asks_for_gps():
+    me = State(1, *MALAGA, 1500, NEAR)
+    friend = State(2, *offset(*MALAGA, 7000, 0), 30, NEAR)
+    d = fence.decide(me, [friend])
+    assert d.mode == NEAR and d.high_accuracy and d.interval_s == P.retry_high_accuracy_s
+
+
+def test_coming_close_wakes_friend_in_fence():
+    friend_pos = offset(*MALAGA, 30_000, 0)
+    friend = fence.decide(State(2, *friend_pos, 20, NEAR), [State(1, *MALAGA, 20, FENCE, 5000)])
+    assert friend.mode == FENCE
+    fs = friend.state(2, *friend_pos, 20)
+    d = fence.decide(State(1, *offset(*friend_pos, -800, 0), 20, NEAR), [fs])
+    assert d.mode == NEAR and d.wake == [2]
+
+
+def test_half_of_the_room():
+    # -- Two phones 20 km apart, both in FENCE: neither takes more than half of the pair's room
+    a = State(1, *MALAGA, 20, NEAR)
+    b_pos = offset(*MALAGA, 20_000, 0)
+    da = fence.decide(a, [State(2, *b_pos, 20, FENCE, 150)])
+    sa = da.state(1, *MALAGA, 20)
+    db = fence.decide(State(2, *b_pos, 20, NEAR), [sa])
+    sb = db.state(2, *b_pos, 20)
+    assert fence.holds(sa, sb)
+    room = fence.slack(sa, sb, P)
+    assert db.radius <= room / 2 + 1e-6 or db.radius <= room - sa.radius + 1e-6
+
+
+# ── the invariant under random reports ───────────────────────────────
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_invariant_random_reports(seed):
+    rng = random.Random(seed)
+    n = rng.randint(2, 8)
+    states: dict[int, State] = {}
+    pending: set[int] = set()
+    centre = {i: offset(*MALAGA, rng.uniform(-40_000, 40_000), rng.uniform(-40_000, 40_000)) for i in range(n)}
+    if seed % 2:
+        centre[0] = LONDON
+    for _ in range(3000):
+        # -- Woken phones report first, most of the time
+        u = rng.choice(sorted(pending)) if pending and rng.random() < 0.7 else rng.randrange(n)
+        lat, lon = centre[u]
+        jump = rng.choice([50, 500, 2000, 8000, 30_000])
+        lat, lon = offset(lat, lon, rng.uniform(-jump, jump), rng.uniform(-jump, jump))
+        centre[u] = (lat, lon)
+        acc = rng.choice([5, 15, 30, 60, 150, 600, 2000])
+        friends = [s for i, s in states.items() if i != u]
+        d = fence.decide(State(u, lat, lon, acc, NEAR), friends)
+        if d.mode == FENCE:
+            assert P.fence_min <= d.radius
+        states[u] = d.state(u, lat, lon, acc)
+        pending.discard(u)
+        pending.update(d.wake)
+        check_invariant(states, pending)
+
+
+# ── alerts ───────────────────────────────────────────────────────────
+
+
+def test_alert_hysteresis():
+    armed = True
+    fired = []
+    for d in (2000, 800, 290, 250, 500, 900, 290, 1200, 250):
+        fire, armed = fence.alert_step(d, armed)
+        fired.append(fire)
+    assert fired == [False, False, True, False, False, False, False, False, True]
+
+
+def test_proximity_both_directions():
+    armed: dict = {}
+    near = offset(*MALAGA, 100, 0)
+    fresh = {2: (*near, 10, 100)}
+    alerts, refresh = fence.proximity(1, (*MALAGA, 10), fresh, 110, armed, push=True)
+    assert {(a.to, a.about) for a in alerts} == {(1, 2), (2, 1)} and refresh == []
+    assert fence.proximity(1, (*MALAGA, 10), fresh, 110, armed, push=True) == ([], [])
+    # -- Without push the friend hears it on its own report
+    armed = {}
+    alerts, _ = fence.proximity(1, (*MALAGA, 10), fresh, 110, armed, push=False)
+    assert [(a.to, a.about) for a in alerts] == [(1, 2)]
+    alerts, _ = fence.proximity(2, (*near, 10), {1: (*MALAGA, 10, 110)}, 120, armed, push=False)
+    assert [(a.to, a.about) for a in alerts] == [(2, 1)]
+
+
+def test_proximity_waits_for_a_fresh_position():
+    armed: dict = {}
+    near = offset(*MALAGA, 100, 0)
+    alerts, refresh = fence.proximity(1, (*MALAGA, 10), {2: (*near, 10, 0)}, 600, armed, push=True)
+    assert alerts == [] and refresh == [2]
+    # -- A rough position (wifi) of the friend: woken too; a rough one of mine: wait for my next (GPS)
+    alerts, refresh = fence.proximity(1, (*MALAGA, 10), {2: (*near, 400, 600)}, 600, armed, push=True)
+    assert alerts == [] and refresh == [2]
+    alerts, refresh = fence.proximity(1, (*MALAGA, 400), {2: (*near, 10, 600)}, 600, armed, push=True)
+    assert alerts == [] and refresh == []
+
+
+# ── the simulator: moving at up to V_MAX, exits reported up to T_LAT late ──
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5, 6, 7, 8])
+def test_simulation_detects_meetings(seed):
+    w = engine.malaga_world(n=6, seed=seed)
+    hours = 12
+    dt = 5.0
+    close_since: dict[tuple[int, int], float] = {}
+    last_far: dict[tuple[int, int], float] = {}
+    misses = []
+    for _ in range(int(hours * 3600 / dt)):
+        w.step(dt)
+        check_invariant(w.states, w.pending)
+        for a, b in w.pairs:
+            d = w.true_distance(a, b)
+            key = (a, b)
+            if d > P.exit_m:
+                last_far[key] = w.t
+                close_since.pop(key, None)
+            elif d < P.enter_m - 100:
+                start = close_since.setdefault(key, w.t)
+                # -- Together for 3 minutes: someone must have been told since they were last apart
+                if w.t - start == 180:
+                    told = [t for t, al, _, _ in w.alerts if {al.to, al.about} == {a, b} and t >= last_far.get(key, 0)]
+                    if not told:
+                        misses.append((key, start))
+    assert not misses, misses
+    # -- Nobody is told about someone far away
+    for t, al, real, speed in w.alerts:
+        assert al.distance_m < P.enter_m
+        # -- Precise unless someone drives past (then they were near up to ALERT_FRESH_S ago)
+        if speed < 3:
+            assert real < P.enter_m + 150, (t, al, real)
+    # -- The one in London never has to report more than the heartbeat
+    london = w.phones[-1]
+    assert london.reports <= hours * 3600 / P.heartbeat_s + 2

@@ -62,6 +62,11 @@ SCHEMA = [
         ghost       INTEGER NOT NULL DEFAULT 0
     );
     """,
+    # -- version 2: what the fence was computed with (accuracy of that report, and the interval outside FENCE)
+    """
+    ALTER TABLE fences ADD COLUMN acc_m REAL NOT NULL DEFAULT 0;
+    ALTER TABLE fences ADD COLUMN interval_s INTEGER;
+    """,
 ]
 
 
