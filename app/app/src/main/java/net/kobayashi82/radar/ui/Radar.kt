@@ -377,6 +377,9 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, scale: Scale, onZoom: 
     val pulse by infinite.animateFloat(
         0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "pulse",
     )
+    // -- Where each label went last frame (friend → spot): it stays there while the spot is free, so labels don't
+    // -- jump between two equally good spots as the compass trembles
+    val spots = remember { mutableMapOf<Long, Int>() }
 
     Canvas(modifier.pinchZoom(onZoom)) {
         val c = Offset(size.width / 2, size.height / 2)
@@ -527,7 +530,8 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, scale: Scale, onZoom: 
             val padY = 3.dp.toPx()
             val w = t.size.width + 2 * padX
             val h = t.size.height + 2 * padY
-            val box = placeLabel(anchor, c, w, h, gap, obstacles, bounds)
+            val (box, spot) = placeLabel(anchor, c, w, h, gap, obstacles, bounds, spots[m.friend.id])
+            spots[m.friend.id] = spot
             obstacles += box
             val nearest = Offset(anchor.x.coerceIn(box.left, box.right), anchor.y.coerceIn(box.top, box.bottom))
             if (hypot(nearest.x - anchor.x, nearest.y - anchor.y) > gap * 1.6f) {
@@ -554,38 +558,56 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, scale: Scale, onZoom: 
 /**
  * Where a label of [w]×[h] goes near [anchor]: around it in 8 directions, at [gap] and then further, preferring the
  * side away from the centre [c]. The first spot that touches nothing in [taken] and stays inside [bounds]; if none,
- * the one that overlaps least.
+ * the one that overlaps least. [previous] (the spot of the last frame) wins while it is still free. Returns the box
+ * and its spot.
  */
-private fun placeLabel(anchor: Offset, c: Offset, w: Float, h: Float, gap: Float, taken: List<Rect>, bounds: Rect): Rect {
+private fun placeLabel(
+    anchor: Offset, c: Offset, w: Float, h: Float, gap: Float, taken: List<Rect>, bounds: Rect, previous: Int?,
+): Pair<Rect, Int> {
     val out = Offset(anchor.x - c.x, anchor.y - c.y).let { v ->
         val len = hypot(v.x, v.y)
         if (len < 1f) Offset(0f, 1f) else Offset(v.x / len, v.y / len)
     }
-    var best: Rect? = null
-    var bestCost = Float.MAX_VALUE
-    listOf(1f, 2.4f, 4f, 6f).forEachIndexed { ring, k ->
-        val d = gap * k
+    val rings = listOf(1f, 2.4f, 4f, 6f)
+    fun box(spot: Int): Rect {
+        val d = gap * rings[spot / 8]
         val dd = d * 0.7f
-        listOf(
-            Offset(anchor.x + d, anchor.y - h / 2), Offset(anchor.x - d - w, anchor.y - h / 2),
-            Offset(anchor.x - w / 2, anchor.y - d - h), Offset(anchor.x - w / 2, anchor.y + d),
-            Offset(anchor.x + dd, anchor.y - dd - h), Offset(anchor.x + dd, anchor.y + dd),
-            Offset(anchor.x - dd - w, anchor.y - dd - h), Offset(anchor.x - dd - w, anchor.y + dd),
-        ).forEach { topLeft ->
-            val box = Rect(topLeft, Size(w, h))
-            val overlap = taken.sumOf { o -> o.intersect(box).let { if (it.isEmpty) 0.0 else (it.width * it.height).toDouble() } }.toFloat()
-            val outside = w * h - bounds.intersect(box).let { if (it.isEmpty) 0f else it.width * it.height }
-            val toward = Offset(box.center.x - anchor.x, box.center.y - anchor.y)
-            val inward = if (toward.x * out.x + toward.y * out.y < 0) 1f else 0f
-            val cost = (overlap + outside * 4) * 100 + ring * 10 + inward * 3
-            if (cost < bestCost) {
-                bestCost = cost
-                best = box
-            }
+        val topLeft = when (spot % 8) {
+            0 -> Offset(anchor.x + d, anchor.y - h / 2)
+            1 -> Offset(anchor.x - d - w, anchor.y - h / 2)
+            2 -> Offset(anchor.x - w / 2, anchor.y - d - h)
+            3 -> Offset(anchor.x - w / 2, anchor.y + d)
+            4 -> Offset(anchor.x + dd, anchor.y - dd - h)
+            5 -> Offset(anchor.x + dd, anchor.y + dd)
+            6 -> Offset(anchor.x - dd - w, anchor.y - dd - h)
+            else -> Offset(anchor.x - dd - w, anchor.y + dd)
         }
-        if (bestCost < 100) return best!!
+        return Rect(topLeft, Size(w, h))
     }
-    return best!!
+    fun clash(b: Rect): Float {
+        val overlap = taken.sumOf { o -> o.intersect(b).let { if (it.isEmpty) 0.0 else (it.width * it.height).toDouble() } }.toFloat()
+        val outside = w * h - bounds.intersect(b).let { if (it.isEmpty) 0f else it.width * it.height }
+        return overlap + outside * 4
+    }
+    if (previous != null && previous in 0 until rings.size * 8) {
+        val b = box(previous)
+        if (clash(b) == 0f) return b to previous
+    }
+    var best = 0
+    var bestCost = Float.MAX_VALUE
+    for (spot in 0 until rings.size * 8) {
+        val b = box(spot)
+        val toward = Offset(b.center.x - anchor.x, b.center.y - anchor.y)
+        val inward = if (toward.x * out.x + toward.y * out.y < 0) 1f else 0f
+        val cost = clash(b) * 100 + (spot / 8) * 10 + inward * 3
+        if (cost < bestCost) {
+            bestCost = cost
+            best = spot
+        }
+        // -- A whole ring tried and something free in it: no need to look further out
+        if (spot % 8 == 7 && bestCost < 100) break
+    }
+    return box(best) to best
 }
 
 /** A point at [r] from [c], [deg] clockwise from the top. */
