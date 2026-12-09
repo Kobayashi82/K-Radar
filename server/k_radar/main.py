@@ -355,6 +355,27 @@ class GroupOut(BaseModel):
     owner_id: int | None
     owner_only: bool  # only the owner may invite
     members: list[Member]
+    pending: list[Member] = []  # asked to join, not answered yet
+
+
+class NewGroupIn(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return check_group_name(v)
+
+
+class AddMembersIn(BaseModel):
+    user_ids: list[int] = Field(min_length=1, max_length=100)
+
+
+class GroupRequestOut(BaseModel):
+    group_id: int
+    group_name: str
+    by_name: str
+    members: int
 
 
 class GroupIn(BaseModel):
@@ -502,15 +523,7 @@ def create_invite(user: User, conn: Conn, body: InviteIn | None = None) -> Invit
     with db.transaction(conn):
         group_id = body.group_id
         if body.new_group is not None:
-            n = conn.execute("SELECT COUNT(*) FROM group_members WHERE user_id = ?", (user,)).fetchone()[0]
-            if n >= config.GROUPS_MAX:
-                raise HTTPException(409, "too many groups")
-            group_id = conn.execute(
-                "INSERT INTO groups (name, owner_id, created_at) VALUES (?, ?, ?)", (body.new_group, user, now())
-            ).lastrowid
-            conn.execute(
-                "INSERT INTO group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)", (group_id, user, now())
-            )
+            group_id = make_group(conn, user, body.new_group)
         elif group_id is not None:
             g = my_group(conn, group_id, user)
             if g["owner_only"] and g["owner_id"] != user:
@@ -736,6 +749,83 @@ def unpair(friend_id: int, user: User, conn: Conn) -> None:
 # ── groups ───────────────────────────────────────────────────────────
 
 
+def make_group(conn: sqlite3.Connection, user: int, name: str) -> int:
+    n = conn.execute("SELECT COUNT(*) FROM group_members WHERE user_id = ?", (user,)).fetchone()[0]
+    if n >= config.GROUPS_MAX:
+        raise HTTPException(409, "too many groups")
+    group_id = conn.execute(
+        "INSERT INTO groups (name, owner_id, created_at) VALUES (?, ?, ?)", (name, user, now())
+    ).lastrowid
+    conn.execute("INSERT INTO group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)", (group_id, user, now()))
+    return group_id
+
+
+@app.post("/groups")
+def create_group(body: NewGroupIn, user: User, conn: Conn) -> GroupOut:
+    """An empty group (just me): people come in by code or by request (POST /groups/{id}/requests)."""
+    with db.transaction(conn):
+        group_id = make_group(conn, user, body.name)
+    return next(g for g in groups(user, conn) if g.id == group_id)
+
+
+@app.post("/groups/{group_id}/requests", status_code=204)
+def add_members(group_id: int, body: AddMembersIn, user: User, conn: Conn) -> None:
+    """Asks people I already see to join: each accepts or refuses (they would be seen by everyone in the group)."""
+    with db.transaction(conn):
+        g = my_group(conn, group_id, user)
+        if g["owner_only"] and g["owner_id"] != user:
+            raise HTTPException(403, "only the owner invites to this group")
+        seen = visible(conn, user)
+        members = set(group_members(conn, group_id))
+        wanted = [u for u in dict.fromkeys(body.user_ids) if u not in members]
+        if any(u not in seen for u in wanted):
+            raise HTTPException(404, "not a friend")
+        for u in wanted:
+            conn.execute(
+                "INSERT OR REPLACE INTO group_requests (group_id, user_id, by_id, created_at) VALUES (?, ?, ?, ?)",
+                (group_id, u, user, now()),
+            )
+        by = conn.execute("SELECT name FROM users WHERE id = ?", (user,)).fetchone()["name"]
+    push.group_request(wanted, g["name"], by)
+
+
+@app.get("/group-requests")
+def group_requests(user: User, conn: Conn) -> list[GroupRequestOut]:
+    rows = conn.execute(
+        """
+        SELECT r.group_id, g.name AS group_name, u.name AS by_name,
+               (SELECT COUNT(*) FROM group_members m WHERE m.group_id = r.group_id) AS members
+        FROM group_requests r JOIN groups g ON g.id = r.group_id JOIN users u ON u.id = r.by_id
+        WHERE r.user_id = ? ORDER BY r.created_at
+        """,
+        (user,),
+    ).fetchall()
+    return [GroupRequestOut(**dict(r)) for r in rows]
+
+
+@app.post("/group-requests/{group_id}/accept", status_code=204)
+def accept_request(group_id: int, user: User, conn: Conn) -> None:
+    with db.transaction(conn):
+        if conn.execute(
+            "DELETE FROM group_requests WHERE group_id = ? AND user_id = ?", (group_id, user)
+        ).rowcount == 0:
+            raise HTTPException(404, "no such request")
+        conn.execute(
+            "INSERT OR IGNORE INTO group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)", (group_id, user, now())
+        )
+        others = [u for u in group_members(conn, group_id) if u != user]
+    push.wake(others)
+
+
+@app.delete("/group-requests/{group_id}", status_code=204)
+def refuse_request(group_id: int, user: User, conn: Conn) -> None:
+    with db.transaction(conn):
+        if conn.execute(
+            "DELETE FROM group_requests WHERE group_id = ? AND user_id = ?", (group_id, user)
+        ).rowcount == 0:
+            raise HTTPException(404, "no such request")
+
+
 def my_group(conn: sqlite3.Connection, group_id: int, user: int) -> sqlite3.Row:
     g = conn.execute(
         "SELECT g.* FROM groups g JOIN group_members m ON m.group_id = g.id WHERE g.id = ? AND m.user_id = ?",
@@ -762,8 +852,16 @@ def groups(user: User, conn: Conn) -> list[GroupOut]:
                 (g["id"],),
             )
         ]
+        pending = [
+            Member(id=r["id"], name=r["name"])
+            for r in conn.execute(
+                "SELECT u.id, u.name FROM group_requests r JOIN users u ON u.id = r.user_id WHERE r.group_id = ? "
+                "ORDER BY r.created_at",
+                (g["id"],),
+            )
+        ]
         out.append(GroupOut(id=g["id"], name=g["name"], owner_id=g["owner_id"], owner_only=bool(g["owner_only"]),
-                            members=members))
+                            members=members, pending=pending))
     return out
 
 
@@ -801,6 +899,7 @@ def remove_member(group_id: int, member_id: int, user: User, conn: Conn) -> None
             raise HTTPException(404, "not in that group")
         before = {u: visible(conn, u) for u in members}
         conn.execute("DELETE FROM group_members WHERE group_id = ? AND user_id = ?", (group_id, member_id))
+        conn.execute("DELETE FROM group_requests WHERE group_id = ? AND by_id = ?", (group_id, member_id))
         conn.execute("DELETE FROM alert_rules WHERE user_id = ? AND group_id = ?", (member_id, group_id))
         if g["owner_id"] == member_id:
             heir = conn.execute(

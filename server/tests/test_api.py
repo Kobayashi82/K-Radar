@@ -370,3 +370,31 @@ def test_alert_rules_at_several_distances(client, monkeypatch):
     assert [a["threshold_m"] for a in alerts] == [2000, 500]
     loc(client, bea, 36.722, -4.42)  # closer: nothing new
     assert len([m for _, m in sent if m["t"] == "alert"]) == 2
+
+
+def test_add_people_i_already_see_to_a_group(client, monkeypatch):
+    sent = []
+    monkeypatch.setattr(main.push, "send", lambda ids, msg: sent.append((sorted(ids), msg)))
+    monkeypatch.setattr(config, "NTFY_TOKEN", "tk_server")
+    koba = register(client, "Koba", secret=SECRET)
+    ana = register(client, "Ana", invite=invite(client, koba)["code"])
+    luis = register(client, "Luis", invite=invite(client, koba)["code"])
+    cris = register(client, "Cris", secret=SECRET)
+    g = client.post("/groups", headers=auth(koba), json={"name": "Trabajo"}).json()
+    assert g["name"] == "Trabajo" and [m["name"] for m in g["members"]] == ["Koba"]
+    gid = g["id"]
+    # -- Only people I see; and nobody joins until they accept
+    assert client.post(f"/groups/{gid}/requests", headers=auth(koba), json={"user_ids": [cris["user_id"]]}).status_code == 404
+    assert client.post(f"/groups/{gid}/requests", headers=auth(koba),
+                       json={"user_ids": [ana["user_id"], luis["user_id"]]}).status_code == 204
+    assert ([ana["user_id"], luis["user_id"]], {"t": "group", "group": "Trabajo", "by": "Koba"}) in sent
+    assert names(client, ana) == ["Koba"]
+    assert [p["name"] for p in client.get("/groups", headers=auth(koba)).json()[0]["pending"]] == ["Ana", "Luis"]
+    reqs = client.get("/group-requests", headers=auth(ana)).json()
+    assert reqs == [{"group_id": gid, "group_name": "Trabajo", "by_name": "Koba", "members": 1}]
+    assert client.post(f"/group-requests/{gid}/accept", headers=auth(ana)).status_code == 204
+    assert client.delete(f"/group-requests/{gid}", headers=auth(luis)).status_code == 204
+    assert client.post(f"/group-requests/{gid}/accept", headers=auth(luis)).status_code == 404
+    assert names(client, ana) == ["Koba"]  # Luis refused: Ana and Luis still don't see each other
+    group = client.get("/groups", headers=auth(koba)).json()[0]
+    assert [m["name"] for m in group["members"]] == ["Koba", "Ana"] and group["pending"] == []

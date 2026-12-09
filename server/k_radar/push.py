@@ -5,6 +5,7 @@ its foreground service. Messages are small JSON objects:
     {"t": "radar", "until": <unix s>}               someone has the radar open: CLOSE mode until then
     {"t": "alert", "name": "Ana", "distance_m": 120, "kind": "near", "threshold_m": 300}
                                                     an alert rule fired (near: nearer than threshold; far: farther)
+    {"t": "group", "group": "Trabajo", "by": "Koba"}  someone asks me to join a group (accept in the app)
 
 Without a token in the settings nothing is sent, and each phone hears about things on its own report.
 """
@@ -65,3 +66,8 @@ def alert(user_id: int, about_name: str, distance_m: float, kind: str = "near", 
     """«<about_name> está a menos de X» (or «a más de X») to this phone."""
     send([user_id], {"t": "alert", "name": about_name, "distance_m": round(distance_m), "kind": kind,
                      "threshold_m": round(threshold_m)})
+
+
+def group_request(user_ids: list[int], group_name: str, by_name: str) -> None:
+    """«<by_name> te añade a «<group_name>»»: they accept or refuse in the app."""
+    send(user_ids, {"t": "group", "group": group_name, "by": by_name})

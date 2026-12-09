@@ -122,6 +122,17 @@ SCHEMA = [
     INSERT INTO alert_rules (user_id, kind, distance_m, created_at) SELECT id, 'near', 300, created_at FROM users;
     DROP TABLE alert_state;
     """,
+    # -- version 5: adding someone I already see to a group is a request they accept (they would be seen by strangers)
+    """
+    CREATE TABLE group_requests (
+        group_id    INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        by_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at  INTEGER NOT NULL,
+        PRIMARY KEY (group_id, user_id)
+    );
+    CREATE INDEX group_requests_user ON group_requests(user_id);
+    """,
 ]
 
 
