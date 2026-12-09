@@ -161,7 +161,7 @@ object Tracker {
                 )
             }
             DiagLog.add("Enviada ($reason, ±${fix.accuracy.toInt()} m): ${describe(r)}")
-            r.alerts.forEach { Notifications.alert(app, it.friendId, it.name, it.distanceM) }
+            r.alerts.forEach { Notifications.alert(app, it.friendId, it.name, it.distanceM, it.kind, it.thresholdM) }
             apply(r)
         } catch (e: ApiException) {
             if (e.status == 401) {
@@ -362,7 +362,8 @@ object Tracker {
             "alert" -> if (ageS < 600) {
                 scope.launch {
                     val name = message.optString("name")
-                    Notifications.alert(app, name.hashCode().toLong() and 0xffff, name, message.optDouble("distance_m"))
+                    Notifications.alert(app, name.hashCode().toLong() and 0xffff, name, message.optDouble("distance_m"),
+                        message.optString("kind", "near"), message.optDouble("threshold_m", 300.0))
                 }
             }
         }

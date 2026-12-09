@@ -12,12 +12,22 @@ import java.net.URLEncoder
 /** A failed call, with a message for the user (Spanish) and the HTTP status (0 = no connection). */
 class ApiException(val status: Int, message: String) : Exception(message)
 
-data class Account(val userId: Long, val token: String, val ntfyTopic: String, val pairedWith: Long?, val moved: Boolean)
-data class Invite(val code: String, val expiresAt: Long)
+data class Account(
+    val userId: Long, val token: String, val ntfyTopic: String, val pairedWith: Long?, val groupName: String?, val moved: Boolean,
+)
+/** A one-use code: an invite (5 digits; to me, or to [groupName]) or the transfer to another phone. */
+data class Invite(val code: String, val expiresAt: Long, val groupId: Long? = null, val groupName: String? = null)
+data class Joined(val inviterName: String, val groupName: String?)
+/** A rule a friend has about me: they are told when I am nearer ([kind] near) or farther than [distanceM]. */
+data class Watch(val kind: String, val distanceM: Double)
 data class Friend(
     val id: Long,
     val name: String,
     val pairedAt: Long,
+    /** Paired directly (not only through a group): only then «Quitar» makes sense. */
+    val direct: Boolean,
+    val groups: List<Long>,
+    val watching: List<Watch>,
     val lastSeen: Long?,
     val distanceM: Double?,
     val bearingDeg: Double?,
@@ -25,12 +35,16 @@ data class Friend(
     val accuracyM: Double?,
 )
 data class Settings(val userId: Long, val name: String, val ghost: Boolean)
+data class Member(val id: Long, val name: String)
+data class Group(val id: Long, val name: String, val ownerId: Long?, val ownerOnly: Boolean, val members: List<Member>)
+/** One of my alert rules: about [friendId], or everyone in [groupId], or (both null) everyone. */
+data class AlertRule(val id: Long, val friendId: Long?, val groupId: Long?, val kind: String, val distanceM: Double)
 data class BleKey(val friendId: Long, val key: String)
 data class PushConfig(val url: String, val topic: String, val token: String)
 
 /** A friend's last position, for the radar (distance and direction are worked out on the phone). */
 data class FriendPosition(val id: Long, val name: String, val lat: Double, val lon: Double, val accuracyM: Double, val ts: Long)
-data class ProximityAlert(val friendId: Long, val name: String, val distanceM: Double)
+data class ProximityAlert(val friendId: Long, val name: String, val distanceM: Double, val kind: String, val thresholdM: Double)
 /** The server's answer to a position: how to behave from now on (K-Radar.md §5) and the alerts for this phone. */
 data class LocationResult(
     val mode: String,
@@ -53,13 +67,18 @@ class Api(private val token: () -> String?) {
         return Account(
             j.getLong("user_id"), j.getString("token"), j.getString("ntfy_topic"),
             if (j.isNull("paired_with")) null else j.getLong("paired_with"),
+            j.optStringOrNull("group_name"),
             j.optBoolean("moved"),
         )
     }
 
-    suspend fun createInvite(): Invite {
-        val j = call("POST", "/invites") as JSONObject
-        return Invite(j.getString("code"), j.getLong("expires_at"))
+    /** To pair with me (no arguments), to one of my groups, or to a group made now with that name. */
+    suspend fun createInvite(groupId: Long? = null, newGroup: String? = null): Invite {
+        val body = JSONObject()
+        if (groupId != null) body.put("group_id", groupId)
+        if (newGroup != null) body.put("new_group", newGroup.trim())
+        val j = call("POST", "/invites", body) as JSONObject
+        return Invite(j.getString("code"), j.getLong("expires_at"), j.optLongOrNull("group_id"), j.optStringOrNull("group_name"))
     }
 
     /** A one-use code to move this account to another phone (entered there instead of an invite). */
@@ -68,10 +87,10 @@ class Api(private val token: () -> String?) {
         return Invite(j.getString("code"), j.getLong("expires_at"))
     }
 
-    /** Returns the new friend's name. */
-    suspend fun acceptInvite(code: String): String {
+    suspend fun acceptInvite(code: String): Joined {
         val path = "/invites/" + URLEncoder.encode(code.trim(), "UTF-8") + "/accept"
-        return (call("POST", path) as JSONObject).getString("name")
+        val j = call("POST", path) as JSONObject
+        return Joined(j.getString("name"), j.optStringOrNull("group_name"))
     }
 
     suspend fun friends(): List<Friend> {
@@ -82,6 +101,11 @@ class Api(private val token: () -> String?) {
                 id = f.getLong("id"),
                 name = f.getString("name"),
                 pairedAt = f.getLong("paired_at"),
+                direct = f.optBoolean("direct"),
+                groups = f.optJSONArray("groups")?.let { g -> (0 until g.length()).map { g.getLong(it) } } ?: emptyList(),
+                watching = f.optJSONArray("watching")?.let { w ->
+                    (0 until w.length()).map { w.getJSONObject(it).let { x -> Watch(x.getString("kind"), x.getDouble("distance_m")) } }
+                } ?: emptyList(),
                 lastSeen = f.optLongOrNull("last_seen"),
                 distanceM = f.optDoubleOrNull("distance_m"),
                 bearingDeg = f.optDoubleOrNull("bearing_deg"),
@@ -94,6 +118,57 @@ class Api(private val token: () -> String?) {
     suspend fun unpair(friendId: Long) {
         call("DELETE", "/friends/$friendId")
     }
+
+    // ── groups ──
+
+    suspend fun groups(): List<Group> {
+        val a = call("GET", "/groups") as JSONArray
+        return (0 until a.length()).map { i ->
+            val g = a.getJSONObject(i)
+            val m = g.getJSONArray("members")
+            Group(
+                g.getLong("id"), g.getString("name"), g.optLongOrNull("owner_id"), g.getBoolean("owner_only"),
+                (0 until m.length()).map { m.getJSONObject(it).let { x -> Member(x.getLong("id"), x.getString("name")) } },
+            )
+        }
+    }
+
+    suspend fun editGroup(id: Long, name: String? = null, ownerOnly: Boolean? = null) {
+        val body = JSONObject()
+        if (name != null) body.put("name", name.trim())
+        if (ownerOnly != null) body.put("owner_only", ownerOnly)
+        call("PUT", "/groups/$id", body)
+    }
+
+    suspend fun deleteGroup(id: Long) {
+        call("DELETE", "/groups/$id")
+    }
+
+    /** Leave (my own id) or, the owner, put someone out. */
+    suspend fun removeMember(groupId: Long, memberId: Long) {
+        call("DELETE", "/groups/$groupId/members/$memberId")
+    }
+
+    // ── alert rules ──
+
+    suspend fun alertRules(): List<AlertRule> {
+        val a = call("GET", "/alerts") as JSONArray
+        return (0 until a.length()).map { i -> parseRule(a.getJSONObject(i)) }
+    }
+
+    suspend fun addAlertRule(friendId: Long?, groupId: Long?, kind: String, distanceM: Double): AlertRule {
+        val body = JSONObject().put("kind", kind).put("distance_m", distanceM)
+        if (friendId != null) body.put("friend_id", friendId)
+        if (groupId != null) body.put("group_id", groupId)
+        return parseRule(call("POST", "/alerts", body) as JSONObject)
+    }
+
+    suspend fun deleteAlertRule(id: Long) {
+        call("DELETE", "/alerts/$id")
+    }
+
+    private fun parseRule(j: JSONObject) =
+        AlertRule(j.getLong("id"), j.optLongOrNull("friend_id"), j.optLongOrNull("group_id"), j.getString("kind"), j.getDouble("distance_m"))
 
     suspend fun settings(): Settings = parseSettings(call("GET", "/settings") as JSONObject)
 
@@ -117,7 +192,8 @@ class Api(private val token: () -> String?) {
             highAccuracy = j.optBoolean("high_accuracy"),
             alerts = (0 until alerts.length()).map { i ->
                 val a = alerts.getJSONObject(i)
-                ProximityAlert(a.getLong("friend_id"), a.getString("name"), a.getDouble("distance_m"))
+                ProximityAlert(a.getLong("friend_id"), a.getString("name"), a.getDouble("distance_m"),
+                    a.optString("kind", "near"), a.optDouble("threshold_m", 300.0))
             },
         )
     }
@@ -186,9 +262,17 @@ class Api(private val token: () -> String?) {
         path == "/register" && status == 422 -> "Escribe tu nombre (máximo 40 letras)"
         path.startsWith("/invites/") && status == 404 -> "El código no vale o ha caducado"
         path.startsWith("/invites/") && status == 400 -> "Ese código es tuyo: dáselo a tu amigo"
+        path == "/invites" && status == 403 -> "En ese grupo solo invita quien lo creó"
+        path == "/invites" && status == 409 -> "Tienes demasiados grupos"
+        path == "/invites" && status == 422 -> "Ponle un nombre al grupo (máximo 40 letras)"
+        path.startsWith("/groups") && status == 403 -> "Eso solo lo puede hacer quien creó el grupo"
+        path.startsWith("/groups") && status == 404 -> "Ya no estás en ese grupo"
+        path.startsWith("/alerts") && status == 409 -> "Tienes demasiados avisos"
+        path.startsWith("/alerts") && status == 422 -> "Esa distancia no vale (de 100 m a 1.000 km)"
         else -> "Error del servidor ($status)"
     }
 }
 
-private fun JSONObject.optLongOrNull(key: String): Long? = if (isNull(key)) null else getLong(key)
+private fun JSONObject.optLongOrNull(key: String): Long? = if (!has(key) || isNull(key)) null else getLong(key)
+private fun JSONObject.optStringOrNull(key: String): String? = if (!has(key) || isNull(key)) null else getString(key)
 private fun JSONObject.optDoubleOrNull(key: String): Double? = if (isNull(key)) null else getDouble(key)

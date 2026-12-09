@@ -80,9 +80,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("com.google.android.gms:play-services-location:21.4.0")
-    // -- Invites by QR: draw it (ZXing) and read it (Google's scanner: no camera permission, it runs in Play Services)
-    implementation("com.google.zxing:core:3.5.4")
-    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")
     // -- play-services pulls an old Fragment in; the activity result APIs need 1.3+
     implementation("androidx.fragment:fragment:1.9.1")

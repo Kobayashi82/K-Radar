@@ -77,6 +77,9 @@ object SetupSteps {
 
     fun pending(c: Context): Int =
         listOf(fine(c), background(c), notifications(c), battery(c), xiaomi(c), bluetooth(c)).count { !it }
+
+    /** Without these it does not work with the app closed at all (the rest only make it steadier). */
+    fun essentialPending(c: Context): Int = listOf(fine(c), background(c), notifications(c)).count { !it }
 }
 
 private fun appDetails(c: Context) =

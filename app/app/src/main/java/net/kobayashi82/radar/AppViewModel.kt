@@ -26,6 +26,11 @@ data class UiState(
     val busy: Boolean = false,
     val friends: List<Friend> = emptyList(),
     val friendsLoaded: Boolean = false,
+    val groups: List<Group> = emptyList(),
+    /** My alert rules (phase 7). */
+    val rules: List<AlertRule> = emptyList(),
+    /** «Haz que funcione con la app cerrada» closed with «No mostrar más» (it comes back if something essential goes). */
+    val setupHintHidden: Boolean = false,
     val settings: Settings? = null,
     val invite: Invite? = null,
     /** Location permission granted (null: not checked yet). */
@@ -42,7 +47,7 @@ data class UiState(
     /** Friends heard over Bluetooth now, and how Bluetooth is doing (phase 6). */
     val ble: Map<Long, Ble.Reading> = emptyMap(),
     val bleState: Ble.State = Ble.State(),
-    /** A code that came in a link (radar.<dominio>/i/<código>) or a QR, waiting to be used. */
+    /** A code that came in a link (radar.<dominio>/i/<código>), waiting to be used. */
     val pendingCode: String? = null,
     /** «Pasar a otro móvil»: the code for the new phone. */
     val transfer: Invite? = null,
@@ -58,7 +63,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val locator = Locator(app)
     private var radarPolling: Job? = null
 
-    private val _ui = MutableStateFlow(UiState(registered = store.token != null))
+    private val _ui = MutableStateFlow(UiState(registered = store.token != null, setupHintHidden = store.setupHintHidden))
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
     init {
@@ -81,8 +86,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ── account ─────────────────────────────────────────────────────
 
     /**
-     * Registers this phone. [code] is a friend's invite (8 characters, pairs with them right away) or, for the very
-     * first user, the server's registration secret (much longer).
+     * Registers this phone. [code] is an invite (5 digits: pairs with whoever gave it, or joins their group), the
+     * transfer code from another phone (8 characters) or, for the very first user, the server's secret (much longer).
      */
     fun register(name: String, code: String) = run {
         val clean = code.trim()
@@ -90,7 +95,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val account = api.register(name.trim(), if (isInvite) clean else null, if (isInvite) null else clean)
         store.saveAccount(account.userId, account.token, account.ntfyTopic)
         _ui.update { it.copy(registered = true, pendingCode = null) }
-        if (account.moved) say("Cuenta recuperada: tus amigos siguen aquí")
+        when {
+            account.moved -> say("Cuenta recuperada: tus amigos siguen aquí")
+            account.groupName != null -> say("Ya estás en «${account.groupName}»")
+        }
         loadAll()
         permissionChanged()
     }
@@ -100,7 +108,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun loadAll() {
         val friends = api.friends()
         val settings = api.settings()
-        _ui.update { it.copy(friends = friends, friendsLoaded = true, settings = settings) }
+        val groups = api.groups()
+        val rules = api.alertRules()
+        _ui.update { it.copy(friends = friends, friendsLoaded = true, settings = settings, groups = groups, rules = rules) }
         if (store.ghost != settings.ghost) {
             store.ghost = settings.ghost
             if (settings.ghost) Tracker.stop(getApplication()) else Tracker.ensureRunning(getApplication())
@@ -109,14 +119,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── friends ─────────────────────────────────────────────────────
 
-    fun createInvite() = run {
-        val invite = api.createInvite()
+    /** To pair with me, to one of my groups ([groupId]) or to a new group ([newGroup], made now). */
+    fun createInvite(groupId: Long? = null, newGroup: String? = null) = run {
+        val invite = api.createInvite(groupId, newGroup)
         _ui.update { it.copy(invite = invite) }
+        if (newGroup != null) loadAll()
     }
 
     fun closeInvite() = _ui.update { it.copy(invite = null) }
 
-    /** An invite link opened the app (or a QR was read): use the code. */
+    /** An invite link opened the app: use the code. */
     fun openLink(code: String) = _ui.update { it.copy(pendingCode = code, screen = Screen.Main) }
 
     fun codeUsed() = _ui.update { it.copy(pendingCode = null) }
@@ -129,16 +141,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun closeTransfer() = _ui.update { it.copy(transfer = null) }
 
     fun acceptInvite(code: String, done: () -> Unit) = run {
-        val name = api.acceptInvite(code)
+        val joined = api.acceptInvite(code)
         done()
-        say("Ya estás emparejado con $name")
+        say(joined.groupName?.let { "Ya estás en «$it»" } ?: "Ya estás emparejado con ${joined.inviterName}")
         loadAll()
     }
 
     fun unpair(friend: Friend) = run {
         api.unpair(friend.id)
-        say("${friend.name} y tú ya no os veis")
+        say(if (friend.groups.isEmpty()) "${friend.name} y tú ya no os veis" else "Ya no estáis emparejados (seguís en un grupo)")
         loadAll()
+    }
+
+    // ── groups ──────────────────────────────────────────────────────
+
+    fun renameGroup(group: Group, name: String) = run {
+        api.editGroup(group.id, name = name)
+        loadAll()
+    }
+
+    fun setOwnerOnly(group: Group, on: Boolean) = run {
+        api.editGroup(group.id, ownerOnly = on)
+        loadAll()
+    }
+
+    fun leaveGroup(group: Group) = run {
+        api.removeMember(group.id, store.userId)
+        say("Has salido de «${group.name}»")
+        loadAll()
+    }
+
+    fun removeMember(group: Group, member: Member) = run {
+        api.removeMember(group.id, member.id)
+        say("${member.name} ya no está en «${group.name}»")
+        loadAll()
+    }
+
+    fun deleteGroup(group: Group) = run {
+        api.deleteGroup(group.id)
+        say("Grupo «${group.name}» borrado")
+        loadAll()
+    }
+
+    val myId: Long get() = store.userId
+
+    // ── alert rules ─────────────────────────────────────────────────
+
+    fun addRule(friendId: Long?, groupId: Long?, kind: String, distanceM: Double) = run {
+        api.addAlertRule(friendId, groupId, kind, distanceM)
+        _ui.update { it.copy(rules = api.alertRules()) }
+    }
+
+    fun deleteRule(rule: AlertRule) = run {
+        api.deleteAlertRule(rule.id)
+        _ui.update { it.copy(rules = api.alertRules()) }
+    }
+
+    fun hideSetupHint() {
+        store.setupHintHidden = true
+        _ui.update { it.copy(setupHintHidden = true) }
     }
 
     // ── position: the foreground service sends it (tracker/Tracker.kt); this only shows it ──

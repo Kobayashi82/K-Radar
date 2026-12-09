@@ -39,6 +39,11 @@ class Store(context: Context) {
             runCatching { StoredFence(it[0].toDouble(), it[1].toDouble(), it[2].toDouble(), it[3].toLong()) }.getOrNull()
         }
 
+    /** «No mostrar más» on the setup hint of the main screen. */
+    var setupHintHidden: Boolean
+        get() = prefs.getBoolean("setup_hint_hidden", false)
+        set(value) = prefs.edit { putBoolean("setup_hint_hidden", value) }
+
     /** Xiaomi: the user says autostart is on (Android can't tell). */
     var autostartDone: Boolean
         get() = prefs.getBoolean("autostart_done", false)

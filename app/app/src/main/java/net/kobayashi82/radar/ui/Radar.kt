@@ -77,8 +77,16 @@ import net.kobayashi82.radar.UiState
 import net.kobayashi82.radar.ble.Ble
 import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.sin
@@ -87,13 +95,30 @@ private val FRIEND_COLORS = listOf(
     Color(0xFFFFCF4A), Color(0xFF6EC8FF), Color(0xFFFF8A80), Color(0xFFC792EA), Color(0xFFA5E075), Color(0xFFFFB36B),
 )
 
-/** The radar's distance scale is logarithmic: 10 m at the centre, 2,000 km at the edge. */
-private const val SCALE_MIN_M = 10.0
-private const val SCALE_MAX_M = 2_000_000.0
-private val RINGS = listOf(100.0 to "100 m", 1_000.0 to "1 km", 10_000.0 to "10 km", 100_000.0 to "100 km", 1_000_000.0 to "1.000 km")
+/** How far the radar reaches (its edge): zoom with two fingers or the buttons; «Ajustar» fits everyone shown. */
+private const val RANGE_MIN_M = 50.0
+private const val RANGE_MAX_M = 20_000_000.0
+private val RING_STEPS = listOf(1.0, 2.0, 5.0).let { s -> (1..7).flatMap { e -> s.map { it * Math.pow(10.0, e.toDouble()) } } }
 
-private fun scale(d: Double): Float =
-    (log10(d.coerceIn(SCALE_MIN_M, SCALE_MAX_M) / SCALE_MIN_M) / log10(SCALE_MAX_M / SCALE_MIN_M)).toFloat()
+/**
+ * The distance scale: logarithmic from [minM] at the centre to [maxM] at the edge (some 3 decades), so near and far
+ * friends both fit. Beyond [maxM] a friend sits on the edge, with an arrow outwards.
+ */
+private class Scale(val maxM: Double) {
+    val minM = (maxM / 2000).coerceAtLeast(5.0)
+    fun of(d: Double): Float = (log10(d.coerceIn(minM, maxM) / minM) / log10(maxM / minM)).toFloat()
+
+    /** Up to 4 round distances for the rings, well apart. */
+    val rings: List<Double> = buildList {
+        RING_STEPS.filter { it > minM * 2 && it < maxM * 0.97 }.sortedDescending().forEach { d ->
+            if (size < 4 && all { abs(of(it) - of(d)) > 0.17f }) add(d)
+        }
+    }
+}
+
+/** A range that shows everyone in [marks] with some room (10 km if there is nobody). */
+private fun fitRange(marks: List<Mark>): Double =
+    ((marks.maxOfOrNull { it.distance } ?: 8_000.0) * 1.25).coerceIn(200.0, RANGE_MAX_M)
 
 /** A friend on the radar, worked out from my fix. */
 private data class Mark(
@@ -184,7 +209,23 @@ fun RadarScreen(vm: AppViewModel, ui: UiState) {
             }
 
             HeadingReadout(heading?.degrees)
-            RadarDial(list, heading?.degrees, Modifier.fillMaxWidth().aspectRatio(1f))
+            // -- null = fitted to whoever is shown (follows them as they move); a number once zoomed by hand
+            var manualRange by rememberSaveable { mutableStateOf<Double?>(null) }
+            val range = manualRange ?: fitRange(list)
+            RadarDial(
+                list, heading?.degrees, Scale(range),
+                onZoom = { factor -> manualRange = (range / factor).coerceIn(RANGE_MIN_M, RANGE_MAX_M) },
+                modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { manualRange = (range * 2).coerceAtMost(RANGE_MAX_M) }) { Text("−", fontSize = 22.sp) }
+                Text(
+                    "Hasta ${formatDistance(range)}", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp),
+                )
+                TextButton(onClick = { manualRange = (range / 2).coerceAtLeast(RANGE_MIN_M) }) { Text("+", fontSize = 22.sp) }
+                TextButton(enabled = manualRange != null, onClick = { manualRange = null }) { Text("Ajustar") }
+            }
             if (list.size == 1) BigReadout(list[0], heading?.degrees) { vm.openFind(list[0].friend.id) }
 
             Spacer(Modifier.height(8.dp))
@@ -300,8 +341,23 @@ private fun relativeDirection(deg: Double): String {
     }
 }
 
+/** Two fingers on the dial: zoom. One finger is left alone (the screen scrolls). */
+private fun Modifier.pinchZoom(onZoom: (Float) -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        do {
+            val event = awaitPointerEvent()
+            if (event.changes.count { it.pressed } >= 2) {
+                val zoom = event.calculateZoom()
+                if (zoom != 1f) onZoom(zoom)
+                event.changes.forEach { it.consume() }
+            }
+        } while (event.changes.any { it.pressed })
+    }
+}
+
 @Composable
-private fun RadarDial(marks: List<Mark>, heading: Float?, modifier: Modifier) {
+private fun RadarDial(marks: List<Mark>, heading: Float?, scale: Scale, onZoom: (Float) -> Unit, modifier: Modifier) {
     val text = rememberTextMeasurer()
     val accent = MaterialTheme.colorScheme.primary
     val label = MaterialTheme.colorScheme.onSurfaceVariant
@@ -322,7 +378,7 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, modifier: Modifier) {
         0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "pulse",
     )
 
-    Canvas(modifier) {
+    Canvas(modifier.pinchZoom(onZoom)) {
         val c = Offset(size.width / 2, size.height / 2)
         val outer = min(size.width, size.height) / 2
         val radius = outer * 0.80f // the scale; the compass crown goes outside it
@@ -346,12 +402,12 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, modifier: Modifier) {
             drawLine(accent.copy(alpha = 0.55f), c, Offset(c.x + radius, c.y), strokeWidth = 1.5.dp.toPx())
         }
 
-        // -- Rings (logarithmic scale), dashed, with their distances along the 45° line
+        // -- Rings (logarithmic scale), dashed, with their distances along the 135° line
         val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()))
-        RINGS.forEach { (d, name) ->
-            val r = radius * scale(d)
+        scale.rings.forEach { d ->
+            val r = radius * scale.of(d)
             drawCircle(accent.copy(alpha = 0.22f), r, c, style = Stroke(1.dp.toPx(), pathEffect = dash))
-            val t = text.measure(name, TextStyle(color = label.copy(alpha = 0.8f), fontSize = 9.sp))
+            val t = text.measure(formatDistance(d), TextStyle(color = label.copy(alpha = 0.8f), fontSize = 9.sp))
             val at = polar(c, r, 135.0)
             drawText(t, topLeft = Offset(at.x + 3.dp.toPx(), at.y + 1.dp.toPx()))
         }
@@ -393,33 +449,33 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, modifier: Modifier) {
         }
         drawPath(notch, onBg)
 
-        // -- Friends: fan of uncertainty, halo (pulsing when fresh), dot and a label
-        val labels = mutableListOf<Rect>()
+        // -- Friends, first the drawings (farthest first) and then their labels on top, placed where they fit
+        val minR = 24.dp.toPx() // nobody on top of me: the nearest still leave the centre clear
+        val obstacles = mutableListOf(Rect(c, 20.dp.toPx()))
+        val pending = mutableListOf<Triple<Mark, Offset, Float>>() // mark, anchor, how far the label starts from it
         marks.sortedByDescending { it.distance }.forEach { m ->
             val alpha = if (m.stale) 0.4f else 1f
             val angle = m.bearing - up
-            val r = radius * scale(m.distance)
             if (m.byBluetooth) {
                 // -- Heard over Bluetooth: how near, no direction. A pulsing ring around me at that distance.
-                val rr = (radius * scale(m.ble!!.metres)).coerceAtLeast(16.dp.toPx())
+                val rr = (radius * scale.of(m.ble!!.metres)).coerceAtLeast(minR)
                 drawCircle(m.color.copy(alpha = 0.10f), rr, c)
                 drawCircle(m.color.copy(alpha = 0.35f * (1 - pulse)), rr + 10.dp.toPx() * pulse, c, style = Stroke(2.dp.toPx()))
                 drawCircle(m.color, rr, c, style = Stroke(2.5.dp.toPx()))
-                val t = text.measure("${m.friend.name} · ${m.ble.label.lowercase()}", TextStyle(color = onBg, fontSize = 11.sp, fontWeight = FontWeight.Medium))
-                val box = Rect(Offset(c.x - t.size.width / 2f - 7.dp.toPx(), c.y + rr + 4.dp.toPx()), Size(t.size.width + 14.dp.toPx(), t.size.height + 6.dp.toPx()))
-                drawRoundRect(bg.copy(alpha = 0.85f), box.topLeft, box.size, CornerRadius(box.height / 2))
-                drawRoundRect(m.color.copy(alpha = 0.7f), box.topLeft, box.size, CornerRadius(box.height / 2), style = Stroke(1.dp.toPx()))
-                drawText(t, topLeft = Offset(box.left + 7.dp.toPx(), box.top + 3.dp.toPx()))
+                pending += Triple(m, Offset(c.x, c.y + rr), 6.dp.toPx())
                 return@forEach
             }
             if (m.directionUnknown) {
                 // -- Too close for a direction: a soft ring around me
-                val rr = r.coerceAtLeast(18.dp.toPx())
+                val rr = (radius * scale.of(m.distance)).coerceAtLeast(minR)
                 drawCircle(m.color.copy(alpha = 0.14f * alpha), rr, c)
                 drawCircle(m.color.copy(alpha = 0.7f * alpha), rr, c, style = Stroke(2.dp.toPx(), pathEffect = dash))
+                pending += Triple(m, Offset(c.x, c.y + rr), 6.dp.toPx())
                 return@forEach
             }
-            if (m.spreadDeg > 2) {
+            val beyond = m.distance > scale.maxM
+            val r = max(radius * scale.of(m.distance), minR)
+            if (m.spreadDeg > 2 && !beyond) {
                 drawArc(
                     Brush.radialGradient(listOf(m.color.copy(alpha = 0.0f), m.color.copy(alpha = 0.22f * alpha)), c, r.coerceAtLeast(1f)),
                     startAngle = (angle - m.spreadDeg - 90).toFloat(), sweepAngle = (2 * m.spreadDeg).toFloat(), useCenter = true,
@@ -431,36 +487,53 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, modifier: Modifier) {
                 Brush.linearGradient(listOf(m.color.copy(alpha = 0f), m.color.copy(alpha = 0.6f * alpha)), c, p),
                 c, p, strokeWidth = 2.dp.toPx(),
             )
-            if (!m.stale && m.ageS < 120) {
-                drawCircle(m.color.copy(alpha = 0.35f * (1 - pulse)), 8.dp.toPx() + 14.dp.toPx() * pulse, p)
-            }
-            drawCircle(
-                Brush.radialGradient(listOf(m.color.copy(alpha = 0.45f * alpha), Color.Transparent), p, 20.dp.toPx()),
-                20.dp.toPx(), p,
-            )
-            if (m.stale) {
-                drawCircle(m.color.copy(alpha = alpha), 7.dp.toPx(), p, style = Stroke(2.dp.toPx()))
+            if (beyond) {
+                // -- Out of range: an arrow on the edge, pointing out
+                val tip = polar(c, r + 9.dp.toPx(), angle)
+                val l = polar(c, r - 3.dp.toPx(), angle - 6)
+                val rgt = polar(c, r - 3.dp.toPx(), angle + 6)
+                drawPath(Path().apply { moveTo(tip.x, tip.y); lineTo(l.x, l.y); lineTo(rgt.x, rgt.y); close() }, m.color.copy(alpha = alpha))
             } else {
-                drawCircle(m.color, 7.dp.toPx(), p)
-                drawCircle(Color.White.copy(alpha = 0.85f), 2.5.dp.toPx(), p)
+                if (!m.stale && m.ageS < 120) {
+                    drawCircle(m.color.copy(alpha = 0.35f * (1 - pulse)), 8.dp.toPx() + 14.dp.toPx() * pulse, p)
+                }
+                drawCircle(
+                    Brush.radialGradient(listOf(m.color.copy(alpha = 0.45f * alpha), Color.Transparent), p, 20.dp.toPx()),
+                    20.dp.toPx(), p,
+                )
+                if (m.stale) {
+                    drawCircle(m.color.copy(alpha = alpha), 7.dp.toPx(), p, style = Stroke(2.dp.toPx()))
+                } else {
+                    drawCircle(m.color, 7.dp.toPx(), p)
+                    drawCircle(Color.White.copy(alpha = 0.85f), 2.5.dp.toPx(), p)
+                }
             }
+            obstacles += Rect(p, 10.dp.toPx())
+            pending += Triple(m, p, 12.dp.toPx())
+        }
 
-            // -- Label: name · distance in a pill, on the side with room, avoiding the others
-            val t = text.measure(
-                "${m.friend.name} · ${formatDistance(m.distance)}",
-                TextStyle(color = onBg.copy(alpha = alpha), fontSize = 11.sp, fontWeight = FontWeight.Medium),
-            )
+        // -- Labels: name · distance in a pill, in the first free spot around its point (never over the centre,
+        // -- another point or another label, nor off the dial); if it has to go further, a thin line joins them.
+        val bounds = Rect(Offset.Zero, size)
+        pending.sortedBy { it.first.distance }.forEach { (m, anchor, gap) ->
+            val alpha = if (m.stale) 0.4f else 1f
+            val caption = when {
+                m.byBluetooth -> "${m.friend.name} · ${m.ble!!.label.lowercase()}"
+                m.directionUnknown -> "${m.friend.name} · muy cerca"
+                else -> "${m.friend.name} · ${formatDistance(m.distance)}"
+            }
+            val t = text.measure(caption, TextStyle(color = onBg.copy(alpha = alpha), fontSize = 11.sp, fontWeight = FontWeight.Medium))
             val padX = 7.dp.toPx()
             val padY = 3.dp.toPx()
             val w = t.size.width + 2 * padX
             val h = t.size.height + 2 * padY
-            val right = p.x + 14.dp.toPx() + w < size.width
-            var box = Rect(
-                Offset(if (right) p.x + 14.dp.toPx() else p.x - 14.dp.toPx() - w, p.y - h / 2), Size(w, h),
-            )
-            while (labels.any { it.overlaps(box) }) box = box.translate(0f, h + 2.dp.toPx())
-            labels.add(box)
-            drawRoundRect(bg.copy(alpha = 0.85f), box.topLeft, box.size, CornerRadius(h / 2))
+            val box = placeLabel(anchor, c, w, h, gap, obstacles, bounds)
+            obstacles += box
+            val nearest = Offset(anchor.x.coerceIn(box.left, box.right), anchor.y.coerceIn(box.top, box.bottom))
+            if (hypot(nearest.x - anchor.x, nearest.y - anchor.y) > gap * 1.6f) {
+                drawLine(m.color.copy(alpha = 0.5f * alpha), anchor, nearest, strokeWidth = 1.dp.toPx())
+            }
+            drawRoundRect(bg.copy(alpha = 0.88f), box.topLeft, box.size, CornerRadius(h / 2))
             drawRoundRect(m.color.copy(alpha = 0.7f * alpha), box.topLeft, box.size, CornerRadius(h / 2), style = Stroke(1.dp.toPx()))
             drawText(t, topLeft = Offset(box.left + padX, box.top + padY))
         }
@@ -476,6 +549,43 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, modifier: Modifier) {
         }
         drawPath(me, onBg)
     }
+}
+
+/**
+ * Where a label of [w]×[h] goes near [anchor]: around it in 8 directions, at [gap] and then further, preferring the
+ * side away from the centre [c]. The first spot that touches nothing in [taken] and stays inside [bounds]; if none,
+ * the one that overlaps least.
+ */
+private fun placeLabel(anchor: Offset, c: Offset, w: Float, h: Float, gap: Float, taken: List<Rect>, bounds: Rect): Rect {
+    val out = Offset(anchor.x - c.x, anchor.y - c.y).let { v ->
+        val len = hypot(v.x, v.y)
+        if (len < 1f) Offset(0f, 1f) else Offset(v.x / len, v.y / len)
+    }
+    var best: Rect? = null
+    var bestCost = Float.MAX_VALUE
+    listOf(1f, 2.4f, 4f, 6f).forEachIndexed { ring, k ->
+        val d = gap * k
+        val dd = d * 0.7f
+        listOf(
+            Offset(anchor.x + d, anchor.y - h / 2), Offset(anchor.x - d - w, anchor.y - h / 2),
+            Offset(anchor.x - w / 2, anchor.y - d - h), Offset(anchor.x - w / 2, anchor.y + d),
+            Offset(anchor.x + dd, anchor.y - dd - h), Offset(anchor.x + dd, anchor.y + dd),
+            Offset(anchor.x - dd - w, anchor.y - dd - h), Offset(anchor.x - dd - w, anchor.y + dd),
+        ).forEach { topLeft ->
+            val box = Rect(topLeft, Size(w, h))
+            val overlap = taken.sumOf { o -> o.intersect(box).let { if (it.isEmpty) 0.0 else (it.width * it.height).toDouble() } }.toFloat()
+            val outside = w * h - bounds.intersect(box).let { if (it.isEmpty) 0f else it.width * it.height }
+            val toward = Offset(box.center.x - anchor.x, box.center.y - anchor.y)
+            val inward = if (toward.x * out.x + toward.y * out.y < 0) 1f else 0f
+            val cost = (overlap + outside * 4) * 100 + ring * 10 + inward * 3
+            if (cost < bestCost) {
+                bestCost = cost
+                best = box
+            }
+        }
+        if (bestCost < 100) return best!!
+    }
+    return best!!
 }
 
 /** A point at [r] from [c], [deg] clockwise from the top. */

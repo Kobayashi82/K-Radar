@@ -11,10 +11,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import net.kobayashi82.radar.MainActivity
 import net.kobayashi82.radar.R
+import net.kobayashi82.radar.ui.formatDistance
 
 object Notifications {
     const val SERVICE_ID = 1
-    private const val CH_SERVICE = "servicio"
+    /** The fixed notification's channel: it can be hidden on its own, alerts keep coming (Ajustes → Notificación fija). */
+    const val CH_SERVICE = "servicio"
     private const val CH_ALERTS = "avisos"
 
     fun channels(context: Context) {
@@ -26,8 +28,8 @@ object Notifications {
             },
         )
         nm.createNotificationChannel(
-            NotificationChannel(CH_ALERTS, "Amigos cerca", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Cuando un amigo está a menos de 300 m"
+            NotificationChannel(CH_ALERTS, "Avisos", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Cuando un amigo se acerca o se aleja más de lo que hayas puesto en tus avisos"
             },
         )
     }
@@ -52,18 +54,22 @@ object Notifications {
         context.getSystemService(NotificationManager::class.java).notify(SERVICE_ID, service(context, text))
     }
 
-    fun alert(context: Context, friendId: Long, name: String, distanceM: Double) {
-        DiagLog.add("Aviso: $name está cerca (~${distanceM.toInt()} m)")
+    /** An alert rule fired: «Ana está a menos de 2 km» (near) or «Ana está a más de 5 km» (far). */
+    fun alert(context: Context, friendId: Long, name: String, distanceM: Double, kind: String, thresholdM: Double) {
+        val near = kind != "far"
+        val title = "$name está a ${if (near) "menos" else "más"} de ${formatDistance(thresholdM)}"
+        DiagLog.add("Aviso: $title (~${distanceM.toInt()} m)")
         if (!allowed(context)) return
         val n = Notification.Builder(context, CH_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_radar)
-            .setContentTitle("$name está cerca")
-            .setContentText("A unos ${distanceM.toInt()} m de ti")
+            .setContentTitle(title)
+            .setContentText("Ahora mismo, a unos ${formatDistance(distanceM)} de ti")
             .setContentIntent(openApp(context))
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_SOCIAL)
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(1000 + friendId.toInt(), n)
+        val id = 1000 + ((friendId * 31 + thresholdM.toLong() + if (near) 0 else 7) and 0xffff).toInt()
+        context.getSystemService(NotificationManager::class.java).notify(id, n)
     }
 
     fun allowed(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||

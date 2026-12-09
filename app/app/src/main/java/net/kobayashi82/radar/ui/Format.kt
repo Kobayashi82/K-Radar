@@ -30,5 +30,12 @@ fun formatAgo(unixSeconds: Long, nowMs: Long = System.currentTimeMillis()): Stri
     }
 }
 
-/** ABCDEFGH -> ABCD-EFGH (easier to read aloud). */
+/** ABCDEFGH -> ABCD-EFGH (a transfer code, easier to read aloud); invites (5 digits) stay as they are. */
 fun formatCode(code: String): String = if (code.length == 8) code.substring(0, 4) + "-" + code.substring(4) else code
+
+/** The code from a link (…/i/48213) or the text itself. */
+fun codeFrom(text: String): String {
+    val t = text.trim()
+    val m = Regex("/i/([A-Za-z0-9-]{4,12})/?$").find(t)
+    return (m?.groupValues?.get(1) ?: t).uppercase()
+}

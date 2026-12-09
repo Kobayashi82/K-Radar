@@ -93,20 +93,28 @@ App Android + servidor propio para ver a tus amigos emparejados en un **radar**
 ```
 users        (id, name, created_at)
 devices      (id, user_id, token_hash, ntfy_topic, created_at, last_seen)
-pairs        (user_a, user_b, created_at, ble_key)   -- simétrico, user_a < user_b
-invites      (code, user_id, expires_at)             -- código / QR de un solo uso
+pairs        (user_a, user_b, created_at)            -- pareja directa, simétrico, user_a < user_b
+groups       (id, name, owner_id, owner_only, created_at)
+group_members(group_id, user_id, joined_at)
+pair_keys    (user_a, user_b, ble_key)               -- clave BLE de dos que se ven (se crea al pedirla)
+invites      (code, user_id, expires_at, group_id)   -- 5 cifras, un solo uso; group_id NULL = conmigo
+transfers    (code, user_id, expires_at)             -- pasar la cuenta a otro móvil (8 letras)
 positions    (user_id, lat, lon, accuracy_m, ts)     -- SOLO la última posición
-fences       (user_id, lat, lon, radius_m, mode, ts) -- geocerca activa de cada usuario
-alert_state  (user_id, other_id, armed BOOL)         -- histéresis por par y dirección
+fences       (user_id, lat, lon, radius_m, mode, ts, acc_m, interval_s) -- geocerca/modo de cada usuario
+alert_rules  (id, user_id, friend_id, group_id, kind, distance_m, created_at) -- near/far; sin destino = todos
+rule_state   (rule_id, about, armed BOOL)            -- histéresis por regla y persona
 settings     (user_id, ghost BOOL, ...)
 ```
+
+- **Quién ve a quién se calcula**: pareja directa o un grupo en común (fase 7). No se guarda como lista de pares.
 
 - **No se guarda historial de posiciones.** Solo la última.
 - **Un dispositivo por usuario** en la v1 (por eso `positions` va por `user_id`). Registrar
   un móvil nuevo sustituye al anterior.
 - Tokens: aleatorios de 32 bytes, guardados con **SHA-256** (al ser aleatorios y largos,
   argon2 no aporta nada).
-- Al desemparejar, se borran el par, su clave BLE y su estado de aviso.
+- Al dejar de verse (desemparejar, salir de un grupo, que te saquen, borrar el grupo) se borran las reglas de aviso
+  sobre esa persona. La clave BLE se queda (no da acceso a nada sin verse).
 
 ---
 
@@ -117,28 +125,33 @@ Todas las rutas (menos registro) con `Authorization: Bearer <token>`.
 | Método | Ruta | Qué hace |
 |---|---|---|
 | POST | `/register` | Crea usuario + dispositivo. Devuelve token y topic de ntfy. |
-| POST | `/invites` | Crea código de invitación (caduca en 10 min). |
-| POST | `/invites/{code}/accept` | Empareja a ambos usuarios (mutuo). |
-| GET | `/friends` | Lista de emparejados con última distancia/rumbo y `last_seen`. |
-| DELETE | `/friends/{id}` | Desemparejar. |
-| POST | `/location` | Envía posición. **Responde con la nueva geocerca/modo** (ver §5). |
+| POST | `/invites` | Código de 5 cifras (15 min, un uso): conmigo, a `group_id` o a `new_group` (lo crea). |
+| POST | `/invites/{code}/accept` | Empareja con quien invitó, o entra en su grupo. |
+| GET | `/friends` | A quién veo: distancia/rumbo, `last_seen`, `direct`, `groups` en común y `watching` (sus avisos sobre mí). |
+| DELETE | `/friends/{id}` | Deshace la pareja directa (por un grupo en común se siguen viendo). |
+| GET | `/groups` | Mis grupos con sus miembros. |
+| PUT | `/groups/{id}` | Nombre y «solo invita el dueño» (solo el dueño). |
+| DELETE | `/groups/{id}` | Borrar el grupo (solo el dueño). |
+| DELETE | `/groups/{id}/members/{uid}` | Salir (uno mismo) o sacar a alguien (el dueño). Si sale el dueño, pasa al más antiguo. |
+| GET/POST | `/alerts` | Mis reglas de aviso: `kind` near/far, `distance_m` y `friend_id`, `group_id` o nada (todos). |
+| DELETE | `/alerts/{id}` | Quitar una regla. |
 | GET | `/radar?ids=1,2` | Posiciones actuales de los seleccionados (para la pantalla radar). |
 | PUT | `/settings` | Modo fantasma, nombre, etc. |
-| POST | `/location` | Envía posición; responde modo, geocerca, intervalo y avisos (§5). |
+| POST | `/location` | Envía posición; responde modo, geocerca, intervalo y avisos (§5, fase 7). |
 | GET | `/push` | Dónde escuchar los push (ntfy): URL, tema y token de lectura. |
 | POST | `/radar/open` | El radar está abierto sobre estos amigos: el servidor los despierta según §5.4. |
-| GET | `/ble-keys` | La clave Bluetooth de cada par propio (fase 6). |
+| GET | `/ble-keys` | La clave Bluetooth de cada persona que veo (fase 6). |
 | POST | `/transfer` | Código de un solo uso para pasar la cuenta a otro móvil: se escribe en el nuevo donde va la invitación; el antiguo deja de funcionar (un dispositivo por usuario, §3). |
 
-- Los códigos de invitación y de traspaso se comparten también como QR y como enlace
-  `https://radar.kobayashi82.net/i/<código>`: con la app instalada la abre con el código puesto (App Link verificado);
-  si no, la página de descarga lo muestra.
+- Desde la fase 7, sin QR ni «Compartir»: el código se dice o se escribe. El enlace
+  `https://radar.kobayashi82.net/i/<código>` sigue funcionando (abre la app con el código puesto).
 
 - **`/register` no está abierto a cualquiera**: exige un secreto de registro (en la config
   del servidor) o un código de invitación válido.
 - **Límite de intentos** en `/register` y `/invites/{code}/accept` (por IP y por token), para
-  que no se puedan adivinar códigos por fuerza bruta. Los códigos tienen entropía suficiente
-  (p. ej., 8 caracteres alfanuméricos sin ambiguos).
+  que no se puedan adivinar códigos por fuerza bruta. Las invitaciones tienen 5 cifras (decisión de la fase 7: app
+  para unos pocos; con 10 fallos por IP cada 15 min y 15 min de vida, acertar una al azar es muy improbable); los
+  traspasos, 8 caracteres sin ambiguos.
 
 ---
 
@@ -372,6 +385,15 @@ primera vez que hace falta (tabla aparte, no en `pairs`).
 - **Aceptación**: dos grupos con un miembro en común no se ven entre ellos (test); un código de 5 dígitos caducado o
   usado no sirve; el simulador muestra avisos a 2 km y 500 m que saltan una vez y sin
   saltarse bordes.
+- Hecho así (servidor 0.0.23, app 0.7.0): migración 4 (la regla «cualquiera a menos de 300 m» para todos los que ya
+  había). Cada regla tiene dos bordes, el de disparo y el de rearme (cerca: `max(1,5·X, X + 700 m)`, así 300 m → 1 km
+  como antes; lejos: `X / 1,5`), y las geocercas de un par miran los dos. Con 2 km, 500 m y «a más de 5 km» para
+  todos, el simulador (5 personas por Málaga, 10 h) da los avisos sin perder ninguno, pero el tiempo en `FENCE`
+  baja del 13 % al 1 % y los envíos suben un 8 %: con M = 4 km, una regla de varios km deja a los dos en `NEAR`
+  mientras estén a menos de unos 4 km de cualquiera de sus bordes. Reglas de kilómetros cuestan batería.
+  En la app: lista por grupos (y «Otros»), hoja de cada amigo (por dónde os veis, tus avisos sobre él, los suyos sobre
+  ti) y de cada grupo; Ajustes con avisos, grupos y «Notificación fija → Ocultar». Radar con zoom (dos dedos o
+  +/−, «Ajustar») y etiquetas colocadas en el primer hueco libre alrededor de su punto.
 
 ---
 
