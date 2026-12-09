@@ -1,4 +1,7 @@
-"""K-Radar API (phase 1: registration, invites, pairing, friends, settings)."""
+"""K-Radar API: registration, invites, groups, friends, positions, alerts, radar, settings.
+
+Who sees whom (phase 7): A sees B if they are paired directly or share a group. It is computed, never stored as pairs.
+"""
 
 import base64
 import hashlib
@@ -39,7 +42,11 @@ def hash_token(token: str) -> str:
 
 
 def new_invite_code() -> str:
-    return "".join(secrets.choice(config.INVITE_ALPHABET) for _ in range(config.INVITE_LENGTH))
+    return "".join(secrets.choice("0123456789") for _ in range(config.INVITE_DIGITS))
+
+
+def new_transfer_code() -> str:
+    return "".join(secrets.choice(config.TRANSFER_ALPHABET) for _ in range(config.TRANSFER_LENGTH))
 
 
 def normalize_code(code: str) -> str:
@@ -86,6 +93,15 @@ def current_user(conn: Conn, authorization: Annotated[str | None, Header()] = No
 User = Annotated[int, Depends(current_user)]
 
 
+def check_group_name(v: str) -> str:
+    v = " ".join(v.split())
+    if not v:
+        raise ValueError("empty name")
+    if len(v) > config.GROUP_NAME_MAX:
+        raise ValueError("name too long")
+    return v
+
+
 def check_name(v: str) -> str:
     v = " ".join(v.split())
     if not v:
@@ -96,28 +112,138 @@ def check_name(v: str) -> str:
 
 
 def create_pair(conn: sqlite3.Connection, a: int, b: int) -> bool:
-    """Pairs a and b (both directions armed for alerts). False if they already were."""
+    """Pairs a and b directly. False if they already were."""
     ua, ub = pair_key(a, b)
-    cur = conn.execute(
-        "INSERT OR IGNORE INTO pairs (user_a, user_b, created_at, ble_key) VALUES (?, ?, ?, ?)",
-        (ua, ub, now(), secrets.token_bytes(32)),
-    )
-    if cur.rowcount == 0:
-        return False
-    conn.executemany(
-        "INSERT OR REPLACE INTO alert_state (user_id, other_id, armed) VALUES (?, ?, 1)", [(a, b), (b, a)]
-    )
-    return True
+    cur = conn.execute("INSERT OR IGNORE INTO pairs (user_a, user_b, created_at) VALUES (?, ?, ?)", (ua, ub, now()))
+    return cur.rowcount > 0
 
 
-def take_invite(conn: sqlite3.Connection, code: str) -> int | None:
-    """Consumes a valid invite (one use). Returns its owner, or None."""
+def visible(conn: sqlite3.Connection, user: int) -> dict[int, int]:
+    """Everyone this user sees (direct pair or a group in common) → since when (unix s)."""
+    rows = conn.execute(
+        """
+        SELECT CASE WHEN user_a = :me THEN user_b ELSE user_a END AS id, created_at AS since
+        FROM pairs WHERE :me IN (user_a, user_b)
+        UNION ALL
+        SELECT m2.user_id, MAX(m1.joined_at, m2.joined_at)
+        FROM group_members m1 JOIN group_members m2 ON m2.group_id = m1.group_id
+        WHERE m1.user_id = :me AND m2.user_id <> :me
+        """,
+        {"me": user},
+    )
+    out: dict[int, int] = {}
+    for r in rows:
+        out[r[0]] = min(out.get(r[0], r[1]), r[1])
+    return out
+
+
+def direct_friends(conn: sqlite3.Connection, user: int) -> set[int]:
+    rows = conn.execute(
+        "SELECT CASE WHEN user_a = :me THEN user_b ELSE user_a END AS id FROM pairs WHERE :me IN (user_a, user_b)",
+        {"me": user},
+    )
+    return {r["id"] for r in rows}
+
+
+def shared_groups(conn: sqlite3.Connection, user: int) -> dict[int, set[int]]:
+    """Per person this user shares groups with: those groups."""
+    out: dict[int, set[int]] = {}
+    for r in conn.execute(
+        "SELECT m2.user_id, m1.group_id FROM group_members m1 JOIN group_members m2 ON m2.group_id = m1.group_id "
+        "WHERE m1.user_id = ? AND m2.user_id <> ?",
+        (user, user),
+    ):
+        out.setdefault(r["user_id"], set()).add(r["group_id"])
+    return out
+
+
+def marks(ids) -> str:
+    return ",".join("?" * len(ids))
+
+
+def lost_sight(conn: sqlite3.Connection, users: set[int], before: dict[int, dict[int, int]]) -> None:
+    """After a pair or a group goes: rules about people who no longer see each other go too."""
+    for u in users:
+        gone = set(before.get(u, {})) - set(visible(conn, u))
+        if gone:
+            conn.execute(f"DELETE FROM alert_rules WHERE user_id = ? AND friend_id IN ({marks(gone)})", (u, *gone))
+
+
+def take_invite(conn: sqlite3.Connection, code: str) -> sqlite3.Row | None:
+    """Consumes a valid invite (one use). Returns its (user_id, group_id), or None."""
     conn.execute("DELETE FROM invites WHERE expires_at <= ?", (now(),))
-    row = conn.execute("SELECT user_id FROM invites WHERE code = ?", (code,)).fetchone()
+    row = conn.execute("SELECT user_id, group_id FROM invites WHERE code = ?", (code,)).fetchone()
     if row is None:
         return None
     conn.execute("DELETE FROM invites WHERE code = ?", (code,))
-    return row["user_id"]
+    return row
+
+
+def join(conn: sqlite3.Connection, user: int, inviter: int, group_id: int | None) -> None:
+    """What an invite does: into the group (everyone there sees the newcomer), or paired with whoever invited."""
+    if group_id is not None:
+        conn.execute(
+            "INSERT OR IGNORE INTO group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)", (group_id, user, now())
+        )
+    else:
+        create_pair(conn, user, inviter)
+
+
+def group_name(conn: sqlite3.Connection, group_id: int | None) -> str | None:
+    if group_id is None:
+        return None
+    row = conn.execute("SELECT name FROM groups WHERE id = ?", (group_id,)).fetchone()
+    return row["name"] if row else None
+
+
+def group_members(conn: sqlite3.Connection, group_id: int) -> list[int]:
+    return [r["user_id"] for r in conn.execute("SELECT user_id FROM group_members WHERE group_id = ?", (group_id,))]
+
+
+def add_default_rule(conn: sqlite3.Connection, user: int) -> None:
+    """Every new user: «anyone, nearer than 300 m» (§5.3), which they can remove."""
+    conn.execute(
+        "INSERT INTO alert_rules (user_id, kind, distance_m, created_at) VALUES (?, ?, ?, ?)",
+        (user, fence.NEAR_RULE, config.ALERT_ENTER_M, now()),
+    )
+
+
+def applies(rule: sqlite3.Row, about: int, groups_in_common: set[int]) -> bool:
+    if rule["friend_id"] is not None:
+        return rule["friend_id"] == about
+    if rule["group_id"] is not None:
+        return rule["group_id"] in groups_in_common
+    return True
+
+
+def rules_between(conn: sqlite3.Connection, user: int, friends: list[int]) -> list[fence.Rule]:
+    """Every alert rule between this user and these friends, both ways, resolved to one person each."""
+    if not friends:
+        return []
+    shared = shared_groups(conn, user)
+    fs = set(friends)
+    out = []
+    for r in conn.execute(
+        f"SELECT * FROM alert_rules WHERE user_id = ? OR (user_id IN ({marks(fs)}) AND "
+        f"(friend_id IS NULL OR friend_id = ?))",
+        (user, *fs, user),
+    ):
+        owner = r["user_id"]
+        if owner == user:
+            targets = [f for f in fs if applies(r, f, shared.get(f, set()))]
+        else:
+            targets = [user] if applies(r, user, shared.get(owner, set())) else []
+        out += [fence.Rule(r["id"], owner, t, r["kind"], r["distance_m"]) for t in targets]
+    return out
+
+
+def ble_key(conn: sqlite3.Connection, a: int, b: int) -> bytes:
+    """The Bluetooth key of two people who see each other: made the first time it is needed."""
+    ua, ub = pair_key(a, b)
+    conn.execute(
+        "INSERT OR IGNORE INTO pair_keys (user_a, user_b, ble_key) VALUES (?, ?, ?)", (ua, ub, secrets.token_bytes(32))
+    )
+    return conn.execute("SELECT ble_key FROM pair_keys WHERE user_a = ? AND user_b = ?", (ua, ub)).fetchone()[0]
 
 
 def take_transfer(conn: sqlite3.Connection, code: str) -> int | None:
@@ -130,18 +256,23 @@ def take_transfer(conn: sqlite3.Connection, code: str) -> int | None:
     return row["user_id"]
 
 
-def new_code(conn: sqlite3.Connection, table: str, user: int) -> tuple[str, int]:
-    """A fresh one-use code in `invites` or `transfers` (never the same as one in the other table)."""
+def new_code(conn: sqlite3.Connection, table: str, user: int, group_id: int | None = None) -> tuple[str, int]:
+    """A fresh one-use code: 5 digits in `invites`, a long one in `transfers` (they never look alike)."""
     conn.execute(f"DELETE FROM {table} WHERE expires_at <= ?", (now(),))
-    expires = now() + config.INVITE_TTL_S
+    invite = table == "invites"
+    expires = now() + (config.INVITE_TTL_S if invite else config.TRANSFER_TTL_S)
     while True:
-        code = new_invite_code()
-        taken = conn.execute(
-            "SELECT 1 FROM invites WHERE code = ? UNION SELECT 1 FROM transfers WHERE code = ?", (code, code)
-        ).fetchone()
-        if not taken:
-            conn.execute(f"INSERT INTO {table} (code, user_id, expires_at) VALUES (?, ?, ?)", (code, user, expires))
-            return code, expires
+        code = new_invite_code() if invite else new_transfer_code()
+        if conn.execute(f"SELECT 1 FROM {table} WHERE code = ?", (code,)).fetchone():
+            continue
+        if invite:
+            conn.execute(
+                "INSERT INTO invites (code, user_id, expires_at, group_id) VALUES (?, ?, ?, ?)",
+                (code, user, expires, group_id),
+            )
+        else:
+            conn.execute("INSERT INTO transfers (code, user_id, expires_at) VALUES (?, ?, ?)", (code, user, expires))
+        return code, expires
 
 
 # ── models ───────────────────────────────────────────────────────────
@@ -162,29 +293,93 @@ class RegisterOut(BaseModel):
     user_id: int
     token: str
     ntfy_topic: str
-    paired_with: int | None = None
+    paired_with: int | None = None  # who invited
+    group_id: int | None = None  # the group the invite was to
+    group_name: str | None = None
     moved: bool = False  # an account moved from another phone (same user, same friends)
+
+
+class InviteIn(BaseModel):
+    group_id: int | None = None  # to one of my groups
+    new_group: str | None = None  # make this group and invite to it
+
+    @field_validator("new_group")
+    @classmethod
+    def _group(cls, v: str | None) -> str | None:
+        return None if v is None else check_group_name(v)
 
 
 class InviteOut(BaseModel):
     code: str
     expires_at: int
+    group_id: int | None = None
+    group_name: str | None = None
 
 
 class AcceptOut(BaseModel):
-    friend_id: int
+    friend_id: int  # who invited
     name: str
+    group_id: int | None = None
+    group_name: str | None = None
+
+
+class Watch(BaseModel):
+    """A rule a friend has about me (shown, discreetly, on their card)."""
+
+    kind: str
+    distance_m: float
 
 
 class Friend(BaseModel):
     id: int
     name: str
-    paired_at: int
+    paired_at: int  # since when we see each other
+    direct: bool = False  # paired directly (not only through a group)
+    groups: list[int] = []  # groups in common
+    watching: list[Watch] = []
     last_seen: int | None = None
     distance_m: float | None = None
     bearing_deg: float | None = None
     position_ts: int | None = None
     accuracy_m: float | None = None
+
+
+class Member(BaseModel):
+    id: int
+    name: str
+
+
+class GroupOut(BaseModel):
+    id: int
+    name: str
+    owner_id: int | None
+    owner_only: bool  # only the owner may invite
+    members: list[Member]
+
+
+class GroupIn(BaseModel):
+    name: str | None = None
+    owner_only: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str | None) -> str | None:
+        return None if v is None else check_group_name(v)
+
+
+class RuleIn(BaseModel):
+    friend_id: int | None = None  # one friend, or
+    group_id: int | None = None  # everyone in one of my groups; neither: everyone
+    kind: str = Field(pattern="^(near|far)$")
+    distance_m: float = Field(ge=config.ALERT_MIN_M, le=config.ALERT_MAX_M)
+
+
+class RuleOut(BaseModel):
+    id: int
+    friend_id: int | None
+    group_id: int | None
+    kind: str
+    distance_m: float
 
 
 class SettingsIn(BaseModel):
@@ -219,6 +414,8 @@ class AlertOut(BaseModel):
     friend_id: int
     name: str
     distance_m: float
+    kind: str = fence.NEAR_RULE
+    threshold_m: float = config.ALERT_ENTER_M
 
 
 class LocationOut(BaseModel):
@@ -263,10 +460,13 @@ def register(body: RegisterIn, request: Request, conn: Conn) -> RegisterOut:
                 forget_position(conn, moved)
                 return RegisterOut(user_id=moved, token=token, ntfy_topic=topic, moved=True)
 
-        # -- inviter: who invited (pair with them), 0 = the registration secret, None = refused
+        # -- inviter: who invited (pair with them, or join their group), 0 = the registration secret, None = refused
         inviter = None
+        group_id = None
         if body.invite:
-            inviter = take_invite(conn, normalize_code(body.invite))
+            invite = take_invite(conn, normalize_code(body.invite))
+            if invite is not None:
+                inviter, group_id = invite["user_id"], invite["group_id"]
         elif body.secret and config.REGISTER_SECRET:
             if hmac.compare_digest(body.secret.encode(), config.REGISTER_SECRET.encode()):
                 inviter = 0
@@ -285,18 +485,39 @@ def register(body: RegisterIn, request: Request, conn: Conn) -> RegisterOut:
             (user_id, hash_token(token), topic, t, t),
         )
         conn.execute("INSERT INTO settings (user_id) VALUES (?)", (user_id,))
+        add_default_rule(conn, user_id)
         paired = None
         if inviter:
-            create_pair(conn, user_id, inviter)
+            join(conn, user_id, inviter, group_id)
             paired = inviter
-    return RegisterOut(user_id=user_id, token=token, ntfy_topic=topic, paired_with=paired)
+        gname = group_name(conn, group_id)
+    return RegisterOut(user_id=user_id, token=token, ntfy_topic=topic, paired_with=paired, group_id=group_id,
+                       group_name=gname)
 
 
 @app.post("/invites")
-def create_invite(user: User, conn: Conn) -> InviteOut:
+def create_invite(user: User, conn: Conn, body: InviteIn | None = None) -> InviteOut:
+    """A 5-digit code (one use, INVITE_TTL_S): to pair with me, to one of my groups, or to a new group made now."""
+    body = body or InviteIn()
     with db.transaction(conn):
-        code, expires = new_code(conn, "invites", user)
-    return InviteOut(code=code, expires_at=expires)
+        group_id = body.group_id
+        if body.new_group is not None:
+            n = conn.execute("SELECT COUNT(*) FROM group_members WHERE user_id = ?", (user,)).fetchone()[0]
+            if n >= config.GROUPS_MAX:
+                raise HTTPException(409, "too many groups")
+            group_id = conn.execute(
+                "INSERT INTO groups (name, owner_id, created_at) VALUES (?, ?, ?)", (body.new_group, user, now())
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)", (group_id, user, now())
+            )
+        elif group_id is not None:
+            g = my_group(conn, group_id, user)
+            if g["owner_only"] and g["owner_id"] != user:
+                raise HTTPException(403, "only the owner invites to this group")
+        code, expires = new_code(conn, "invites", user, group_id)
+        gname = group_name(conn, group_id)
+    return InviteOut(code=code, expires_at=expires, group_id=group_id, group_name=gname)
 
 
 @app.post("/transfer")
@@ -314,39 +535,56 @@ def accept_invite(code: str, user: User, request: Request, conn: Conn) -> Accept
         raise HTTPException(429, "too many attempts")
     with db.transaction(conn):
         code = normalize_code(code)
-        row = conn.execute("SELECT user_id FROM invites WHERE code = ? AND expires_at > ?", (code, now())).fetchone()
+        row = conn.execute(
+            "SELECT user_id, group_id FROM invites WHERE code = ? AND expires_at > ?", (code, now())
+        ).fetchone()
         if row is None:
             limiter.fail(*keys)
             raise HTTPException(404, "invalid or expired code")
-        inviter = row["user_id"]
+        inviter, group_id = row["user_id"], row["group_id"]
         if inviter == user:
             raise HTTPException(400, "that is your own code")
         take_invite(conn, code)
-        create_pair(conn, user, inviter)
+        join(conn, user, inviter, group_id)
         name = conn.execute("SELECT name FROM users WHERE id = ?", (inviter,)).fetchone()["name"]
-    return AcceptOut(friend_id=inviter, name=name)
+        gname = group_name(conn, group_id)
+        others = [u for u in group_members(conn, group_id) if u != user] if group_id is not None else [inviter]
+    # -- New people to watch: they recompute their geofences (the alert rules now include the newcomer)
+    push.wake(others)
+    return AcceptOut(friend_id=inviter, name=name, group_id=group_id, group_name=gname)
 
 
 @app.get("/friends")
 def friends(user: User, conn: Conn) -> list[Friend]:
     me = conn.execute("SELECT lat, lon FROM positions WHERE user_id = ?", (user,)).fetchone()
+    seen = visible(conn, user)
+    if not seen:
+        return []
+    direct = direct_friends(conn, user)
+    shared = shared_groups(conn, user)
+    watching: dict[int, list[Watch]] = {}
+    for r in rules_between(conn, user, list(seen)):
+        if r.about == user:
+            watching.setdefault(r.owner, []).append(Watch(kind=r.kind, distance_m=r.distance))
     rows = conn.execute(
-        """
-        SELECT u.id, u.name, pr.created_at AS paired_at, d.last_seen, s.ghost,
-               p.lat, p.lon, p.accuracy_m, p.ts
-        FROM pairs pr
-        JOIN users u ON u.id = CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END
+        f"""
+        SELECT u.id, u.name, d.last_seen, s.ghost, p.lat, p.lon, p.accuracy_m, p.ts
+        FROM users u
         LEFT JOIN devices d ON d.user_id = u.id
         LEFT JOIN settings s ON s.user_id = u.id
         LEFT JOIN positions p ON p.user_id = u.id
-        WHERE pr.user_a = ? OR pr.user_b = ?
+        WHERE u.id IN ({marks(seen)})
         ORDER BY u.name COLLATE NOCASE
         """,
-        (user, user, user),
+        tuple(seen),
     ).fetchall()
     out = []
     for r in rows:
-        f = Friend(id=r["id"], name=r["name"], paired_at=r["paired_at"])
+        f = Friend(
+            id=r["id"], name=r["name"], paired_at=seen[r["id"]], direct=r["id"] in direct,
+            groups=sorted(shared.get(r["id"], ())),
+            watching=sorted(watching.get(r["id"], []), key=lambda w: (w.kind, w.distance_m)),
+        )
         # -- A friend in ghost mode: nothing but the name.
         if not r["ghost"]:
             f.last_seen = r["last_seen"]
@@ -371,16 +609,14 @@ def ble_keys(user: User, conn: Conn) -> list[BleKey]:
     HMAC-SHA256(key, window of 10 min) as a service UUID. Only the two members of a pair ever get its key. Friends in
     ghost mode are left out (they don't advertise either).
     """
-    rows = conn.execute(
-        """
-        SELECT CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END AS friend_id, pr.ble_key
-        FROM pairs pr
-        JOIN settings s ON s.user_id = CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END AND s.ghost = 0
-        WHERE pr.user_a = ? OR pr.user_b = ?
-        """,
-        (user, user, user, user),
-    ).fetchall()
-    return [BleKey(friend_id=r["friend_id"], key=base64.b64encode(r["ble_key"]).decode()) for r in rows]
+    seen = visible(conn, user)
+    if not seen:
+        return []
+    ids = [r["user_id"] for r in conn.execute(
+        f"SELECT user_id FROM settings WHERE ghost = 0 AND user_id IN ({marks(seen)})", tuple(seen))]
+    with db.transaction(conn):
+        keys = {f: ble_key(conn, user, f) for f in ids}
+    return [BleKey(friend_id=f, key=base64.b64encode(k).decode()) for f, k in sorted(keys.items())]
 
 
 class PushOut(BaseModel):
@@ -423,16 +659,16 @@ def radar_open(body: RadarOpenIn, user: User, conn: Conn) -> RadarOpenOut:
     if me is None:
         return out
     wanted = set(body.ids)
+    seen = visible(conn, user)
     rows = conn.execute(
-        """
+        f"""
         SELECT u.id, p.lat, p.lon
-        FROM pairs pr
-        JOIN users u ON u.id = CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END
+        FROM users u
         JOIN settings s ON s.user_id = u.id AND s.ghost = 0
         JOIN positions p ON p.user_id = u.id
-        WHERE pr.user_a = ? OR pr.user_b = ?
+        WHERE u.id IN ({marks(seen)})
         """,
-        (user, user, user),
+        tuple(seen),
     ).fetchall()
     t = now()
     for r in rows:
@@ -470,32 +706,160 @@ def radar(user: User, conn: Conn, ids: str = "") -> list[RadarFriend]:
         wanted = {int(x) for x in ids.split(",") if x.strip()}
     except ValueError:
         raise HTTPException(422, "ids: numbers separated by commas")
+    seen = visible(conn, user)
     rows = conn.execute(
-        """
+        f"""
         SELECT u.id, u.name, p.lat, p.lon, p.accuracy_m, p.ts
-        FROM pairs pr
-        JOIN users u ON u.id = CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END
+        FROM users u
         JOIN settings s ON s.user_id = u.id AND s.ghost = 0
         JOIN positions p ON p.user_id = u.id
-        WHERE pr.user_a = ? OR pr.user_b = ?
+        WHERE u.id IN ({marks(seen)})
         ORDER BY u.name COLLATE NOCASE
         """,
-        (user, user, user),
+        tuple(seen),
     ).fetchall()
     return [RadarFriend(**dict(r)) for r in rows if not wanted or r["id"] in wanted]
 
 
 @app.delete("/friends/{friend_id}", status_code=204)
 def unpair(friend_id: int, user: User, conn: Conn) -> None:
+    """Ends a direct pair. Through a group in common they still see each other (leave the group for that)."""
     a, b = pair_key(user, friend_id)
     with db.transaction(conn):
+        before = {u: visible(conn, u) for u in (user, friend_id)}
         cur = conn.execute("DELETE FROM pairs WHERE user_a = ? AND user_b = ?", (a, b))
         if cur.rowcount == 0:
             raise HTTPException(404, "not paired")
-        conn.execute(
-            "DELETE FROM alert_state WHERE (user_id = ? AND other_id = ?) OR (user_id = ? AND other_id = ?)",
-            (user, friend_id, friend_id, user),
-        )
+        lost_sight(conn, {user, friend_id}, before)
+
+
+# ── groups ───────────────────────────────────────────────────────────
+
+
+def my_group(conn: sqlite3.Connection, group_id: int, user: int) -> sqlite3.Row:
+    g = conn.execute(
+        "SELECT g.* FROM groups g JOIN group_members m ON m.group_id = g.id WHERE g.id = ? AND m.user_id = ?",
+        (group_id, user),
+    ).fetchone()
+    if g is None:
+        raise HTTPException(404, "not in that group")
+    return g
+
+
+@app.get("/groups")
+def groups(user: User, conn: Conn) -> list[GroupOut]:
+    out = []
+    for g in conn.execute(
+        "SELECT g.* FROM groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = ? "
+        "ORDER BY g.name COLLATE NOCASE",
+        (user,),
+    ).fetchall():
+        members = [
+            Member(id=r["id"], name=r["name"])
+            for r in conn.execute(
+                "SELECT u.id, u.name FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? "
+                "ORDER BY m.joined_at",
+                (g["id"],),
+            )
+        ]
+        out.append(GroupOut(id=g["id"], name=g["name"], owner_id=g["owner_id"], owner_only=bool(g["owner_only"]),
+                            members=members))
+    return out
+
+
+@app.put("/groups/{group_id}", status_code=204)
+def edit_group(group_id: int, body: GroupIn, user: User, conn: Conn) -> None:
+    with db.transaction(conn):
+        if my_group(conn, group_id, user)["owner_id"] != user:
+            raise HTTPException(403, "only the owner")
+        if body.name is not None:
+            conn.execute("UPDATE groups SET name = ? WHERE id = ?", (body.name, group_id))
+        if body.owner_only is not None:
+            conn.execute("UPDATE groups SET owner_only = ? WHERE id = ?", (int(body.owner_only), group_id))
+
+
+@app.delete("/groups/{group_id}", status_code=204)
+def delete_group(group_id: int, user: User, conn: Conn) -> None:
+    with db.transaction(conn):
+        if my_group(conn, group_id, user)["owner_id"] != user:
+            raise HTTPException(403, "only the owner")
+        members = set(group_members(conn, group_id))
+        before = {u: visible(conn, u) for u in members}
+        conn.execute("DELETE FROM groups WHERE id = ?", (group_id,))
+        lost_sight(conn, members, before)
+
+
+@app.delete("/groups/{group_id}/members/{member_id}", status_code=204)
+def remove_member(group_id: int, member_id: int, user: User, conn: Conn) -> None:
+    """Leave (yourself) or, the owner, put someone out. An owner who leaves passes the group on to the oldest member."""
+    with db.transaction(conn):
+        g = my_group(conn, group_id, user)
+        if member_id != user and g["owner_id"] != user:
+            raise HTTPException(403, "only the owner")
+        members = set(group_members(conn, group_id))
+        if member_id not in members:
+            raise HTTPException(404, "not in that group")
+        before = {u: visible(conn, u) for u in members}
+        conn.execute("DELETE FROM group_members WHERE group_id = ? AND user_id = ?", (group_id, member_id))
+        conn.execute("DELETE FROM alert_rules WHERE user_id = ? AND group_id = ?", (member_id, group_id))
+        if g["owner_id"] == member_id:
+            heir = conn.execute(
+                "SELECT user_id FROM group_members WHERE group_id = ? ORDER BY joined_at LIMIT 1", (group_id,)
+            ).fetchone()
+            if heir is None:
+                conn.execute("DELETE FROM groups WHERE id = ?", (group_id,))
+            else:
+                conn.execute("UPDATE groups SET owner_id = ? WHERE id = ?", (heir["user_id"], group_id))
+        lost_sight(conn, members, before)
+
+
+# ── alert rules ──────────────────────────────────────────────────────
+
+
+def rule_out(r: sqlite3.Row) -> RuleOut:
+    return RuleOut(id=r["id"], friend_id=r["friend_id"], group_id=r["group_id"], kind=r["kind"],
+                   distance_m=r["distance_m"])
+
+
+@app.get("/alerts")
+def list_rules(user: User, conn: Conn) -> list[RuleOut]:
+    return [rule_out(r) for r in conn.execute(
+        "SELECT * FROM alert_rules WHERE user_id = ? ORDER BY kind, distance_m", (user,))]
+
+
+def wake_for_rules(conn: sqlite3.Connection, user: int) -> None:
+    """The rules changed: everyone involved recomputes their geofence (the edges moved), this phone included."""
+    push.wake([user, *visible(conn, user)])
+
+
+@app.post("/alerts")
+def add_rule(body: RuleIn, user: User, conn: Conn) -> RuleOut:
+    if body.friend_id is not None and body.group_id is not None:
+        raise HTTPException(422, "a friend or a group, not both")
+    with db.transaction(conn):
+        if body.friend_id is not None and body.friend_id not in visible(conn, user):
+            raise HTTPException(404, "not a friend")
+        if body.group_id is not None:
+            my_group(conn, body.group_id, user)
+        n = conn.execute("SELECT COUNT(*) FROM alert_rules WHERE user_id = ?", (user,)).fetchone()[0]
+        if n >= config.ALERT_RULES_MAX:
+            raise HTTPException(409, "too many alerts")
+        rid = conn.execute(
+            "INSERT INTO alert_rules (user_id, friend_id, group_id, kind, distance_m, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (user, body.friend_id, body.group_id, body.kind, body.distance_m, now()),
+        ).lastrowid
+        r = conn.execute("SELECT * FROM alert_rules WHERE id = ?", (rid,)).fetchone()
+    wake_for_rules(conn, user)
+    return rule_out(r)
+
+
+@app.delete("/alerts/{rule_id}", status_code=204)
+def delete_rule(rule_id: int, user: User, conn: Conn) -> None:
+    with db.transaction(conn):
+        if conn.execute("DELETE FROM alert_rules WHERE id = ? AND user_id = ?", (rule_id, user)).rowcount == 0:
+            raise HTTPException(404, "no such alert")
+    wake_for_rules(conn, user)
 
 
 def read_settings(conn: sqlite3.Connection, user: int) -> SettingsOut:
@@ -519,25 +883,26 @@ def location(body: LocationIn, user: User, conn: Conn) -> LocationOut:
             forget_position(conn, user)
             return LocationOut(mode="GHOST", interval_s=config.HEARTBEAT_S)
 
+        seen = visible(conn, user)
         rows = conn.execute(
-            """
+            f"""
             SELECT u.id, u.name, p.lat, p.lon, p.accuracy_m, p.ts,
                    f.lat AS f_lat, f.lon AS f_lon, f.acc_m AS f_acc, f.mode, f.radius_m, f.interval_s
-            FROM pairs pr
-            JOIN users u ON u.id = CASE WHEN pr.user_a = ? THEN pr.user_b ELSE pr.user_a END
+            FROM users u
             JOIN settings s ON s.user_id = u.id AND s.ghost = 0
             JOIN positions p ON p.user_id = u.id
             JOIN fences f ON f.user_id = u.id
-            WHERE pr.user_a = ? OR pr.user_b = ?
+            WHERE u.id IN ({marks(seen)})
             """,
-            (user, user, user),
+            tuple(seen),
         ).fetchall()
         friends = [
             fence.State(r["id"], r["f_lat"], r["f_lon"], r["f_acc"], r["mode"], r["radius_m"], r["interval_s"])
             for r in rows
         ]
+        rules = rules_between(conn, user, [r["id"] for r in rows])
         me = fence.State(user, body.lat, body.lon, body.accuracy_m, fence.NEAR)
-        d = fence.decide(me, friends)
+        d = fence.decide(me, friends, edges=fence.edges_of(user, rules))
 
         conn.execute(
             "INSERT OR REPLACE INTO positions (user_id, lat, lon, accuracy_m, ts) VALUES (?, ?, ?, ?, ?)",
@@ -550,22 +915,20 @@ def location(body: LocationIn, user: User, conn: Conn) -> LocationOut:
              None if d.mode == fence.FENCE else d.interval_s),
         )
 
-        # -- Alerts (§5.3), with the hysteresis state of every pair involved
-        ids = [r["id"] for r in rows]
-        armed = {}
-        if ids:
-            marks = ",".join("?" * len(ids))
+        # -- Alerts (§5.3, phase 7), with the hysteresis state of every rule involved
+        armed: dict[tuple[int, int, int], bool] = {}
+        owners = {r.id: r.owner for r in rules}
+        if owners:
             for r in conn.execute(
-                f"SELECT user_id, other_id, armed FROM alert_state WHERE (user_id = ? AND other_id IN ({marks})) "
-                f"OR (other_id = ? AND user_id IN ({marks}))",
-                (user, *ids, user, *ids),
+                f"SELECT rule_id, about, armed FROM rule_state WHERE rule_id IN ({marks(owners)})", tuple(owners)
             ):
-                armed[(r["user_id"], r["other_id"])] = bool(r["armed"])
+                armed[(r["rule_id"], owners[r["rule_id"]], r["about"])] = bool(r["armed"])
         known = {r["id"]: (r["lat"], r["lon"], r["accuracy_m"], r["ts"]) for r in rows}
-        alerts, refresh = fence.proximity(user, (body.lat, body.lon, body.accuracy_m), known, t, armed, push.available())
+        prox = fence.proximity(user, (body.lat, body.lon, body.accuracy_m), known, t, rules, armed, push.available())
+        alerts, refresh = prox.alerts, prox.refresh
         conn.executemany(
-            "INSERT OR REPLACE INTO alert_state (user_id, other_id, armed) VALUES (?, ?, ?)",
-            [(a, b, int(v)) for (a, b), v in armed.items()],
+            "INSERT OR REPLACE INTO rule_state (rule_id, about, armed) VALUES (?, ?, ?)",
+            [(rid, about, int(v)) for (rid, _, about), v in armed.items()],
         )
 
     names = {r["id"]: r["name"] for r in rows}
@@ -573,15 +936,15 @@ def location(body: LocationIn, user: User, conn: Conn) -> LocationOut:
     for a in alerts:
         if a.to != user:
             my_name = my_name or conn.execute("SELECT name FROM users WHERE id = ?", (user,)).fetchone()["name"]
-            push.alert(a.to, my_name, a.distance_m)
+            push.alert(a.to, my_name, a.distance_m, a.kind, a.threshold_m)
     push.wake(sorted(set(d.wake) | set(refresh)))
     return LocationOut(
         mode=d.mode,
         fence=FenceOut(lat=body.lat, lon=body.lon, radius_m=round(d.radius, 1)) if d.radius else None,
         interval_s=d.interval_s,
-        high_accuracy=d.high_accuracy or d.mode == fence.CLOSE,
-        alerts=[AlertOut(friend_id=a.about, name=names[a.about], distance_m=round(a.distance_m)) for a in alerts
-                if a.to == user],
+        high_accuracy=d.high_accuracy or d.mode == fence.CLOSE or prox.precise,
+        alerts=[AlertOut(friend_id=a.about, name=names[a.about], distance_m=round(a.distance_m), kind=a.kind,
+                         threshold_m=a.threshold_m) for a in alerts if a.to == user],
     )
 
 

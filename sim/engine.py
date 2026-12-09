@@ -86,7 +86,8 @@ class World:
     t: float = 0.0
     states: dict[int, fence.State] = field(default_factory=dict)
     positions: dict[int, tuple[float, float, float, float]] = field(default_factory=dict)  # lat, lon, acc, ts
-    armed: dict[tuple[int, int], bool] = field(default_factory=dict)
+    armed: dict[tuple[int, int, int], bool] = field(default_factory=dict)
+    rules: list[fence.Rule] = field(default_factory=list)  # empty: the default alert (§5.3) for every pair
     # -- (t, alert, true distance, fastest of the two in m/s)
     alerts: list[tuple[float, fence.Alert, float, float]] = field(default_factory=list)
     pending: set[int] = field(default_factory=set)
@@ -94,6 +95,8 @@ class World:
     def __post_init__(self) -> None:
         self.rng = random.Random(self.seed)
         self.by_id = {p.id: p for p in self.phones}
+        if not self.rules:
+            self.rules = fence.default_rules(self.pairs, self.params)
 
     def friends(self, uid: int) -> list[int]:
         return [b if a == uid else a for a, b in self.pairs if uid in (a, b)]
@@ -113,7 +116,8 @@ class World:
 
         friends = [self.states[f] for f in self.friends(ph.id) if f in self.states]
         me = fence.State(ph.id, lat, lon, acc, fence.NEAR)
-        d = fence.decide(me, friends, p)
+        mine = [r for r in self.rules if ph.id in (r.owner, r.about)]
+        d = fence.decide(me, friends, p, fence.edges_of(ph.id, mine, p))
         self.states[ph.id] = d.state(ph.id, lat, lon, acc)
         self.positions[ph.id] = (lat, lon, acc, self.t)
         self.pending.discard(ph.id)
@@ -125,7 +129,9 @@ class World:
         ph.last_report, ph.exit_at, ph.wake_at = self.t, None, None
 
         known = {f: self.positions[f] for f in self.friends(ph.id) if f in self.positions}
-        alerts, refresh = fence.proximity(ph.id, (lat, lon, acc), known, self.t, self.armed, self.push, p)
+        prox = fence.proximity(ph.id, (lat, lon, acc), known, self.t, mine, self.armed, self.push, p)
+        alerts, refresh = prox.alerts, prox.refresh
+        ph.high_accuracy = ph.high_accuracy or prox.precise
         for a in alerts:
             speed = max(self.by_id[i].speed if self.by_id[i].target else 0.0 for i in (a.to, a.about))
             self.alerts.append((self.t, a, self.true_distance(a.to, a.about), speed))

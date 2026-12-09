@@ -20,7 +20,7 @@ def offset(lat: float, lon: float, east_m: float, north_m: float) -> tuple[float
     return lat + north_m / 111_320, lon + east_m / (111_320 * math.cos(math.radians(lat)))
 
 
-def check_invariant(states: dict[int, State], pending: set[int]) -> None:
+def check_invariant(states: dict[int, State], pending: set[int], rules: list[fence.Rule] | None = None) -> None:
     ids = sorted(states)
     for i, a in enumerate(ids):
         for b in ids[i + 1:]:
@@ -29,7 +29,8 @@ def check_invariant(states: dict[int, State], pending: set[int]) -> None:
                 continue
             if (sa.mode == FENCE and a in pending) or (sb.mode == FENCE and b in pending):
                 continue
-            assert fence.holds(sa, sb), (sa, sb, fence.slack(sa, sb, P))
+            edges = None if rules is None else fence.edges_of(a, rules).get(b, ())
+            assert fence.holds(sa, sb, P, edges), (sa, sb, fence.slack(sa, sb, P, edges))
 
 
 # ── modes ────────────────────────────────────────────────────────────
@@ -127,31 +128,54 @@ def test_alert_hysteresis():
     assert fired == [False, False, True, False, False, False, False, False, True]
 
 
+def prox(me, pos, friends, now, armed, push=True, rules=None):
+    rules = rules if rules is not None else fence.default_rules({(1, 2)})
+    r = fence.proximity(me, pos, friends, now, rules, armed, push)
+    return r.alerts, r.refresh, r.precise
+
+
 def test_proximity_both_directions():
     armed: dict = {}
     near = offset(*MALAGA, 100, 0)
     fresh = {2: (*near, 10, 100)}
-    alerts, refresh = fence.proximity(1, (*MALAGA, 10), fresh, 110, armed, push=True)
+    alerts, refresh, _ = prox(1, (*MALAGA, 10), fresh, 110, armed)
     assert {(a.to, a.about) for a in alerts} == {(1, 2), (2, 1)} and refresh == []
-    assert fence.proximity(1, (*MALAGA, 10), fresh, 110, armed, push=True) == ([], [])
+    assert prox(1, (*MALAGA, 10), fresh, 110, armed)[:2] == ([], [])
     # -- Without push the friend hears it on its own report
     armed = {}
-    alerts, _ = fence.proximity(1, (*MALAGA, 10), fresh, 110, armed, push=False)
+    alerts, _, _ = prox(1, (*MALAGA, 10), fresh, 110, armed, push=False)
     assert [(a.to, a.about) for a in alerts] == [(1, 2)]
-    alerts, _ = fence.proximity(2, (*near, 10), {1: (*MALAGA, 10, 110)}, 120, armed, push=False)
+    alerts, _, _ = prox(2, (*near, 10), {1: (*MALAGA, 10, 110)}, 120, armed, push=False)
     assert [(a.to, a.about) for a in alerts] == [(2, 1)]
 
 
 def test_proximity_waits_for_a_fresh_position():
     armed: dict = {}
     near = offset(*MALAGA, 100, 0)
-    alerts, refresh = fence.proximity(1, (*MALAGA, 10), {2: (*near, 10, 0)}, 600, armed, push=True)
+    alerts, refresh, _ = prox(1, (*MALAGA, 10), {2: (*near, 10, 0)}, 600, armed)
     assert alerts == [] and refresh == [2]
-    # -- A rough position (wifi) of the friend: woken too; a rough one of mine: wait for my next (GPS)
-    alerts, refresh = fence.proximity(1, (*MALAGA, 10), {2: (*near, 400, 600)}, 600, armed, push=True)
+    # -- A rough position (wifi) of the friend: woken too; a rough one of mine: my next, with GPS
+    alerts, refresh, _ = prox(1, (*MALAGA, 10), {2: (*near, 400, 600)}, 600, armed)
     assert alerts == [] and refresh == [2]
-    alerts, refresh = fence.proximity(1, (*MALAGA, 400), {2: (*near, 10, 600)}, 600, armed, push=True)
-    assert alerts == [] and refresh == []
+    alerts, refresh, precise = prox(1, (*MALAGA, 400), {2: (*near, 10, 600)}, 600, armed)
+    assert alerts == [] and refresh == [] and precise
+
+
+def test_far_and_kilometre_rules():
+    rules = [fence.Rule(7, 1, 2, fence.FAR_RULE, 5000), fence.Rule(8, 1, 2, fence.NEAR_RULE, 2000)]
+    armed: dict = {}
+    pos = lambda m: offset(*MALAGA, m, 0)  # noqa: E731
+    # -- 1 km: the near one fires (wifi accuracy is fine for 2 km), the far one stays armed
+    alerts, _, _ = prox(1, (*MALAGA, 150), {2: (*pos(1000), 150, 0)}, 60, armed, rules=rules)
+    assert [(a.kind, a.threshold_m) for a in alerts] == [("near", 2000)]
+    # -- 6 km: the far one; 2.5 km is not enough to re-arm the near one (3 km), 3.5 km is
+    alerts, _, _ = prox(1, (*MALAGA, 150), {2: (*pos(6000), 150, 100)}, 120, armed, rules=rules)
+    assert [(a.kind, a.threshold_m) for a in alerts] == [("far", 5000)]
+    assert armed[(8, 1, 2)] is True
+    alerts, _, _ = prox(1, (*MALAGA, 150), {2: (*pos(1000), 150, 200)}, 220, armed, rules=rules)
+    assert [a.threshold_m for a in alerts] == [2000]
+    # -- Edges for the geofences: where each rule fires and re-arms
+    assert fence.edges_of(1, rules) == {2: (2000.0, 3000.0, 5000 / 1.5, 5000.0)}
 
 
 # ── the simulator: moving at up to V_MAX, exits reported up to T_LAT late ──
@@ -191,3 +215,44 @@ def test_simulation_detects_meetings(seed):
     # -- The one in London never has to report more than the heartbeat
     london = w.phones[-1]
     assert london.reports <= hours * 3600 / P.heartbeat_s + 2
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4])
+def test_simulation_with_rules_at_several_distances(seed):
+    """Phase 7: «a menos de 2 km», «a menos de 500 m» and «a más de 5 km», for every pair. Each fires once per
+    crossing (re-armed in between), and no crossing that lasts goes unseen."""
+    base = engine.malaga_world(n=5, seed=seed, far=False)
+    rules = []
+    for i, (a, b) in enumerate(sorted(base.pairs)):
+        rules += [fence.Rule(10 * i + 1, a, b, fence.NEAR_RULE, 2000), fence.Rule(10 * i + 2, b, a, fence.NEAR_RULE, 500),
+                  fence.Rule(10 * i + 3, a, b, fence.FAR_RULE, 5000)]
+    w = engine.World(base.phones, base.pairs, seed=seed, rules=rules)
+    dt = 5.0
+    # -- Per rule: when its condition started holding (well inside it) and when it last re-armed (well beyond)
+    since: dict[tuple, float] = {}
+    rearmed: dict[tuple, float] = {}
+    misses = []
+    for _ in range(int(10 * 3600 / dt)):
+        w.step(dt)
+        check_invariant(w.states, w.pending, rules)
+        for r in rules:
+            d = w.true_distance(r.owner, r.about)
+            margin = 300
+            inside = d < r.distance - margin if r.kind == fence.NEAR_RULE else d > r.distance + margin
+            beyond = d > r.rearm() + margin if r.kind == fence.NEAR_RULE else d < r.rearm() - margin
+            if beyond:
+                rearmed[r.key] = w.t
+                since.pop(r.key, None)
+            elif inside:
+                start = since.setdefault(r.key, w.t)
+                if w.t - start == 300:
+                    told = [t for t, al, _, _ in w.alerts if (al.to, al.about, al.threshold_m, al.kind) ==
+                            (r.owner, r.about, r.distance, r.kind) and t >= rearmed.get(r.key, 0)]
+                    if not told:
+                        misses.append((r, start))
+    assert not misses, misses[:5]
+    for t, al, real, speed in w.alerts:
+        if al.kind == fence.NEAR_RULE:
+            assert al.distance_m < al.threshold_m
+        else:
+            assert al.distance_m > al.threshold_m

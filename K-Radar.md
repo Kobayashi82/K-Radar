@@ -281,6 +281,13 @@ se consigue la posición del otro:
 - **Aceptación**: con la pantalla apagada durante horas, la app sigue viva y
   `last_seen` se actualiza. Medir el gasto de batería en 24 h (objetivo: menos de 3–4 %),
   y aparte el de la conexión con ntfy.
+- Primera prueba real (8/12, app 0.6.0): en `CLOSE`, posición cada ~10 s y casi siempre a ±5–15 m; en `NEAR` con la
+  pantalla apagada, Android espacia las de `BALANCED` a 1–4 min (±100 m, wifi/antenas). El servicio aguantó hasta los
+  cierres forzados. Salieron dos fallos: errores 500 en el servidor (la conexión de SQLite se abría en un hilo del
+  threadpool y se cerraba en otro: `check_same_thread=False`) y envíos repetidos en el mismo segundo al cambiar la
+  petición de posiciones (Fused da una al momento). Desde la 0.6.1 la app descarta una periódica si la anterior salió
+  hace menos de ¼ del intervalo, y en modo GPS las de más de ±100 m mientras la última buena tenga menos de 3 intervalos.
+  Pendiente: latencia de salida de geocerca y gasto de batería en 24 h.
 
 ### Fase 5 — Radar y avisos
 - Pantalla radar: selección de uno o varios amigos, flecha/punto por persona con
@@ -311,6 +318,60 @@ se consigue la posición del otro:
   búsqueda rápida mientras está abierta la pantalla del radar o la de «Buscar». RSSI con un filtro de Kalman;
   etiquetas: ≥ −62 dBm «muy cerca», ≥ −74 «cerca», ≥ −86 «a unos metros». «Buscar» guarda la señal por cada 20° de
   rumbo y apunta al más fuerte (el cuerpo tapa la señal por detrás). Los umbrales se ajustan probándolo.
+
+### Fase 7 — Grupos, invitaciones con código y avisos a medida
+
+**Quién ve a quién.** A ve a B si comparten al menos un grupo o están emparejados directamente (como hasta ahora). No
+se guarda como parejas: se calcula. Quien está en dos grupos no hace de puente: los de un grupo no ven a los del otro
+ni saben que existe. Al salir de un grupo se deja de ver a esa gente al momento (salvo otro grupo en común o pareja
+directa). Geocercas, avisos, radar y pushes solo cuentan a quien se ve. La clave Bluetooth de un par se crea la
+primera vez que hace falta (tabla aparte, no en `pairs`).
+
+**Grupos.**
+- Cualquiera crea un grupo y queda como su dueño. Nombre libre («Familia», «Trabajo»).
+- Por defecto cualquier miembro puede invitar; el dueño puede limitarlo a «solo el dueño», echar a alguien,
+  cambiar el nombre o borrar el grupo. Cualquiera puede salir.
+- En la app: la lista sale por secciones, una por grupo, y «Otros» con las parejas sueltas. Alguien que está en dos
+  secciones sale en las dos.
+
+**Invitaciones con un código de 5 dígitos** (sin QR).
+- «Invitar» pregunta a qué: «Solo conmigo», uno de mis grupos o «Nuevo grupo» (pide el nombre, lo crea y la
+  invitación es a él). Sale un código de 5 dígitos (`48213`) en grande, válido 15 min y de un solo uso. Sin
+  compartir ni QR: se dice en voz alta o se manda a mano.
+- Quien lo mete (al registrarse o con «Tengo un código») entra directamente. Es una app para unos pocos, sin
+  publicar: el riesgo de que alguien acierte un código al azar en 15 min lo cubren los límites de intentos.
+- Límites: pocos intentos fallidos por IP y por usuario (como ahora), y al generar se evita repetir uno vigente.
+- El traspaso a otro móvil sigue con su código propio, largo.
+
+**Avisos a medida.**
+- Reglas por amigo o por grupo entero: «cuando esté a menos de X» (acercarse) o «cuando esté a más de X» (alejarse),
+  con X a elegir (200 m, 500 m, 1 km, 2 km, 5 km… o a mano). Varias reglas por amigo.
+- Por defecto, cada amigo nuevo trae «a menos de 300 m» (el aviso de §5.3), que se puede quitar.
+- Histéresis por regla: acercarse salta al bajar de X y se rearma al pasar de `max(1,5·X, X + 200 m)`; alejarse,
+  al revés (se arma al estar por debajo de X·⅔).
+- Precisión exigida según la distancia: error de la posición menor que X/5 (y como mínimo lo de §5.3 para X ≤
+  300 m); frescura proporcional (`ALERT_FRESH_S` para X ≤ 300 m, unos minutos para varios km).
+- Las geocercas (§5.2) dejan de mirar solo `ENTER`: el radio sale de la distancia al borde más cercano de todas las
+  reglas (de los dos sentidos) con los amigos, menos el margen de siempre. Comprobarlo con el simulador antes de
+  desplegar: no puede saltarse un borde, y el gasto en `FENCE` no debe subir mucho con reglas de varios km.
+- Transparencia: en la tarjeta de un amigo, un icono pequeño si tiene avisos sobre ti; al tocarlo, cuáles
+  («Ana recibe un aviso cuando estás a menos de 500 m»). Sin notificación.
+
+**Otros ajustes de la app.**
+- El aviso «Haz que funcione con la app cerrada» sale al principio o si falta algo imprescindible (ubicación
+  siempre, notificaciones); se puede cerrar con «No mostrar más»; lo demás queda en Ajustes.
+- En Ajustes, un botón que abre directamente el canal «Funcionando en segundo plano» para ocultar la notificación
+  fija sin perder los avisos.
+
+**Radar.**
+- Los nombres no se pisan entre ellos ni tapan el centro: se colocan evitando choques (se desplazan a un lado o se
+  apilan con una línea fina hasta su punto) y nunca dentro del círculo central.
+- Zoom: pellizcar o botones +/− para cambiar el alcance (de unos 50 m a miles de km); «Ajustar» vuelve a encajar a
+  todos los elegidos. La escala se ve en los anillos.
+
+- **Aceptación**: dos grupos con un miembro en común no se ven entre ellos (test); un código de 5 dígitos caducado o
+  usado no sirve; el simulador muestra avisos a 2 km y 500 m que saltan una vez y sin
+  saltarse bordes.
 
 ---
 

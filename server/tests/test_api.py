@@ -37,10 +37,11 @@ def test_pair_with_invite_and_see_each_other(client):
     ana = register(client, "Ana", secret=SECRET)
     bea = register(client, "Bea", secret=SECRET)
     code = client.post("/invites", headers=auth(ana)).json()["code"]
-    assert len(code) == config.INVITE_LENGTH
+    assert len(code) == config.INVITE_DIGITS and code.isdigit()
 
-    r = client.post(f"/invites/{code.lower()}/accept", headers=auth(bea))
-    assert r.status_code == 200 and r.json() == {"friend_id": ana["user_id"], "name": "Ana"}
+    r = client.post(f"/invites/{code[:2]} {code[2:]}/accept", headers=auth(bea))
+    assert r.status_code == 200
+    assert r.json() == {"friend_id": ana["user_id"], "name": "Ana", "group_id": None, "group_name": None}
 
     assert [f["name"] for f in client.get("/friends", headers=auth(ana)).json()] == ["Bea"]
     assert [f["name"] for f in client.get("/friends", headers=auth(bea)).json()] == ["Ana"]
@@ -66,14 +67,16 @@ def test_own_code_and_expired(client, monkeypatch):
     assert client.post(f"/invites/{code}/accept", headers=auth(bea)).status_code == 404
 
 
-def test_unpair_removes_pair_and_alert_state(client):
+def test_unpair_removes_pair_and_its_rules(client):
     ana = register(client, "Ana", secret=SECRET)
     code = client.post("/invites", headers=auth(ana)).json()["code"]
     bea = register(client, "Bea", invite=code)
+    r = client.post("/alerts", headers=auth(ana), json={"friend_id": bea["user_id"], "kind": "near", "distance_m": 2000})
+    assert r.status_code == 200
     assert client.delete(f"/friends/{bea['user_id']}", headers=auth(ana)).status_code == 204
     assert client.get("/friends", headers=auth(bea)).json() == []
     conn = db.connect()
-    assert conn.execute("SELECT COUNT(*) FROM alert_state").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM alert_rules WHERE friend_id IS NOT NULL").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM pairs").fetchone()[0] == 0
     assert client.delete(f"/friends/{bea['user_id']}", headers=auth(ana)).status_code == 404
 
@@ -234,7 +237,8 @@ def test_alert_pushed_to_the_other(client, monkeypatch):
     loc(client, ana, 36.72, -4.42)
     r = loc(client, bea, 36.7209, -4.42)
     assert [a["name"] for a in r["alerts"]] == ["Ana"]
-    assert ([ana["user_id"]], {"t": "alert", "name": "Bea", "distance_m": 100}) in sent
+    assert ([ana["user_id"]], {"t": "alert", "name": "Bea", "distance_m": 100, "kind": "near",
+                                "threshold_m": 300}) in sent
     # -- Ana was told by push: not again on her own report
     assert loc(client, ana, 36.72, -4.42)["alerts"] == []
 
@@ -272,3 +276,97 @@ def test_new_user_needs_a_name(client):
     ana = register(client, "Ana", secret=SECRET)
     code = client.post("/invites", headers=auth(ana)).json()["code"]
     assert client.post("/register", json={"invite": code}).status_code == 422
+
+
+# ── groups (phase 7) ──────────────────────────────────────────────────
+
+
+def invite(client, user, **body):
+    r = client.post("/invites", headers=auth(user), json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def names(client, user):
+    return [f["name"] for f in client.get("/friends", headers=auth(user)).json()]
+
+
+def test_two_groups_with_one_member_in_common_do_not_see_each_other(client):
+    koba = register(client, "Koba", secret=SECRET)
+    fam = invite(client, koba, new_group="Familia")
+    assert fam["group_name"] == "Familia" and len(fam["code"]) == 5
+    ana = register(client, "Ana", invite=fam["code"])
+    assert ana["group_name"] == "Familia"
+    luis = register(client, "Luis", invite=invite(client, ana, group_id=fam["group_id"])["code"])
+    work = invite(client, koba, new_group="Trabajo")
+    marta = register(client, "Marta", invite=work["code"])
+    pedro = register(client, "Pedro", secret=SECRET)
+    assert client.post(f"/invites/{invite(client, marta, group_id=work['group_id'])['code']}/accept",
+                       headers=auth(pedro)).json()["group_name"] == "Trabajo"
+
+    assert names(client, koba) == ["Ana", "Luis", "Marta", "Pedro"]
+    assert names(client, ana) == ["Koba", "Luis"]
+    assert names(client, marta) == ["Koba", "Pedro"]
+    assert client.get("/groups", headers=auth(ana)).json()[0]["name"] == "Familia"
+    assert [g["name"] for g in client.get("/groups", headers=auth(koba)).json()] == ["Familia", "Trabajo"]
+    friends = {f["name"]: f for f in client.get("/friends", headers=auth(koba)).json()}
+    assert friends["Ana"]["groups"] == [fam["group_id"]] and not friends["Ana"]["direct"]
+
+    # -- Positions and Bluetooth keys follow the groups too
+    for u, lat in ((koba, 36.72), (ana, 36.7205), (marta, 36.721)):
+        loc(client, u, lat, -4.42)
+    assert [r["name"] for r in client.get("/radar", headers=auth(ana)).json()] == ["Koba"]
+    assert {k["friend_id"] for k in client.get("/ble-keys", headers=auth(ana)).json()} == {
+        koba["user_id"], luis["user_id"]}
+
+    # -- Leaving: no longer seen (and the owner's leaving passes the group on)
+    assert client.delete(f"/groups/{fam['group_id']}/members/{koba['user_id']}", headers=auth(koba)).status_code == 204
+    assert names(client, ana) == ["Luis"]
+    assert client.get("/groups", headers=auth(ana)).json()[0]["owner_id"] == ana["user_id"]
+
+
+def test_group_owner_rules(client):
+    koba = register(client, "Koba", secret=SECRET)
+    g = invite(client, koba, new_group="Familia")
+    ana = register(client, "Ana", invite=g["code"])
+    gid = g["group_id"]
+    assert client.put(f"/groups/{gid}", headers=auth(ana), json={"owner_only": True}).status_code == 403
+    assert client.put(f"/groups/{gid}", headers=auth(koba), json={"owner_only": True, "name": "Casa"}).status_code == 204
+    assert client.post("/invites", headers=auth(ana), json={"group_id": gid}).status_code == 403
+    assert client.delete(f"/groups/{gid}/members/{koba['user_id']}", headers=auth(ana)).status_code == 403
+    assert client.delete(f"/groups/{gid}/members/{ana['user_id']}", headers=auth(koba)).status_code == 204
+    assert names(client, koba) == []
+    assert client.post("/invites", headers=auth(ana), json={"group_id": gid}).status_code == 404
+    assert client.delete(f"/groups/{gid}", headers=auth(koba)).status_code == 204
+    assert client.get("/groups", headers=auth(koba)).json() == []
+
+
+def test_alert_rules_at_several_distances(client, monkeypatch):
+    sent = []
+    monkeypatch.setattr(main.push, "send", lambda ids, msg: sent.append((sorted(ids), msg)))
+    monkeypatch.setattr(config, "NTFY_TOKEN", "tk_server")
+    ana, bea = pair(client)
+    rules = client.get("/alerts", headers=auth(ana)).json()
+    assert [(r["kind"], r["distance_m"]) for r in rules] == [("near", 300)]  # the default one
+    client.delete(f"/alerts/{rules[0]['id']}", headers=auth(ana))
+    for d in (2000, 500):
+        r = client.post("/alerts", headers=auth(ana), json={"friend_id": bea["user_id"], "kind": "near", "distance_m": d})
+        assert r.status_code == 200
+    assert client.post("/alerts", headers=auth(ana), json={"kind": "far", "distance_m": 5}).status_code == 422
+    assert client.post("/alerts", headers=auth(ana), json={"friend_id": 999, "kind": "near",
+                                                          "distance_m": 500}).status_code == 404
+    # -- Bea sees, on Ana's card, what Ana is told about her
+    ana_card = client.get("/friends", headers=auth(bea)).json()[0]
+    assert [(w["kind"], w["distance_m"]) for w in ana_card["watching"]] == [("near", 500), ("near", 2000)]
+
+    loc(client, ana, 36.72, -4.42)
+    loc(client, bea, 36.76, -4.42)  # ~4.4 km
+    r = loc(client, bea, 36.733, -4.42)  # ~1.4 km: Ana's 2 km rule fires, by push
+    assert [m for _, m in sent if m["t"] == "alert"] == [
+        {"t": "alert", "name": "Bea", "distance_m": 1446, "kind": "near", "threshold_m": 2000}]
+    assert r["alerts"] == []  # Bea has no rules about Ana (she deleted none, but hers is 300 m)
+    loc(client, bea, 36.7235, -4.42)  # ~390 m: the 500 m one
+    alerts = [m for _, m in sent if m["t"] == "alert"]
+    assert [a["threshold_m"] for a in alerts] == [2000, 500]
+    loc(client, bea, 36.722, -4.42)  # closer: nothing new
+    assert len([m for _, m in sent if m["t"] == "alert"]) == 2

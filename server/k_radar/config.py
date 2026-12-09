@@ -24,10 +24,16 @@ PORT: int = _env("PORT", 4020)
 # -- Registration: a new user needs this secret or a valid invite code. Empty secret = only invites.
 REGISTER_SECRET: str = _env("REGISTER_SECRET", "")
 
-# -- Invites
-INVITE_TTL_S: int = _env("INVITE_TTL_S", 600)
-INVITE_LENGTH: int = _env("INVITE_LENGTH", 8)
-INVITE_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I
+# -- Invites: 5 digits, said aloud (phase 7); one use, a few minutes. Transfers keep a long code (TRANSFER_*).
+INVITE_TTL_S: int = _env("INVITE_TTL_S", 900)
+INVITE_DIGITS: int = _env("INVITE_DIGITS", 5)
+TRANSFER_TTL_S: int = _env("TRANSFER_TTL_S", 600)
+TRANSFER_LENGTH: int = _env("TRANSFER_LENGTH", 8)
+TRANSFER_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I
+
+# -- Groups
+GROUP_NAME_MAX: int = 40
+GROUPS_MAX: int = 20  # per user
 
 # -- Attempt limits (register and invite accept): failures per window, per IP and per token
 RATE_MAX_FAILURES: int = _env("RATE_MAX_FAILURES", 10)
@@ -36,6 +42,14 @@ RATE_WINDOW_S: int = _env("RATE_WINDOW_S", 900)
 # -- Proximity alerts (§5.3). ALERT_ENTER_M is also R, the radius the geofences protect (§5.2).
 ALERT_ENTER_M: float = _env("ALERT_ENTER_M", 300.0)
 ALERT_EXIT_M: float = _env("ALERT_EXIT_M", 1000.0)
+# -- Rules at any distance X (phase 7): «near» re-arms beyond max(X·FACTOR, X + MIN) (300 m → 1000 m, as above);
+# -- «far» re-arms within X / FACTOR. Beyond ALERT_ENTER_M positions may be older: max(FRESH_FAR_S, X / 10 m/s).
+ALERT_REARM_FACTOR: float = _env("ALERT_REARM_FACTOR", 1.5)
+ALERT_REARM_MIN_M: float = _env("ALERT_REARM_MIN_M", 700.0)
+ALERT_FRESH_FAR_S: int = _env("ALERT_FRESH_FAR_S", 90)
+ALERT_MIN_M: float = 100.0  # what a rule may ask for
+ALERT_MAX_M: float = 1_000_000.0
+ALERT_RULES_MAX: int = 50  # per user
 # -- An alert needs a fresh position of the other one too: older than this, it is woken first (it may be driving)
 ALERT_FRESH_S: int = _env("ALERT_FRESH_S", 30)
 # -- …and precise ones (GPS): a rough one (wifi, cell towers) waits for the next, which comes in CLOSE (GPS)

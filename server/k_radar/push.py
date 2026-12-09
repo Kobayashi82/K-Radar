@@ -3,7 +3,8 @@ its foreground service. Messages are small JSON objects:
 
     {"t": "wake"}                                   report your position now (one fix)
     {"t": "radar", "until": <unix s>}               someone has the radar open: CLOSE mode until then
-    {"t": "alert", "name": "Ana", "distance_m": 120} proximity alert
+    {"t": "alert", "name": "Ana", "distance_m": 120, "kind": "near", "threshold_m": 300}
+                                                    an alert rule fired (near: nearer than threshold; far: farther)
 
 Without a token in the settings nothing is sent, and each phone hears about things on its own report.
 """
@@ -60,6 +61,7 @@ def radar(user_ids: list[int], until: int) -> None:
     send(user_ids, {"t": "radar", "until": until})
 
 
-def alert(user_id: int, about_name: str, distance_m: float) -> None:
-    """«<about_name> está cerca (~X m)» to this phone."""
-    send([user_id], {"t": "alert", "name": about_name, "distance_m": round(distance_m)})
+def alert(user_id: int, about_name: str, distance_m: float, kind: str = "near", threshold_m: float = 300) -> None:
+    """«<about_name> está a menos de X» (or «a más de X») to this phone."""
+    send([user_id], {"t": "alert", "name": about_name, "distance_m": round(distance_m), "kind": kind,
+                     "threshold_m": round(threshold_m)})

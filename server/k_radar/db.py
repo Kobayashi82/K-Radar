@@ -75,11 +75,60 @@ SCHEMA = [
         expires_at  INTEGER NOT NULL
     );
     """,
+    # -- version 4 (phase 7): groups (who sees whom is computed: a direct pair or a group in common), Bluetooth keys
+    # -- for any two people who see each other, 5-digit invites (to me or to a group) and alert rules at any distance
+    """
+    CREATE TABLE groups (
+        id          INTEGER PRIMARY KEY,
+        name        TEXT NOT NULL,
+        owner_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        owner_only  INTEGER NOT NULL DEFAULT 0,
+        created_at  INTEGER NOT NULL
+    );
+    CREATE TABLE group_members (
+        group_id    INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        joined_at   INTEGER NOT NULL,
+        PRIMARY KEY (group_id, user_id)
+    );
+    CREATE INDEX group_members_user ON group_members(user_id);
+    CREATE TABLE pair_keys (
+        user_a      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_b      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        ble_key     BLOB NOT NULL,
+        PRIMARY KEY (user_a, user_b),
+        CHECK (user_a < user_b)
+    );
+    INSERT INTO pair_keys (user_a, user_b, ble_key) SELECT user_a, user_b, ble_key FROM pairs;
+    ALTER TABLE pairs DROP COLUMN ble_key;
+    DELETE FROM invites;
+    ALTER TABLE invites ADD COLUMN group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE;
+    CREATE TABLE alert_rules (
+        id          INTEGER PRIMARY KEY,
+        user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        friend_id   INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        group_id    INTEGER REFERENCES groups(id) ON DELETE CASCADE,
+        kind        TEXT NOT NULL,
+        distance_m  REAL NOT NULL,
+        created_at  INTEGER NOT NULL
+    );
+    CREATE INDEX alert_rules_user ON alert_rules(user_id);
+    CREATE TABLE rule_state (
+        rule_id     INTEGER NOT NULL REFERENCES alert_rules(id) ON DELETE CASCADE,
+        about       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        armed       INTEGER NOT NULL,
+        PRIMARY KEY (rule_id, about)
+    );
+    INSERT INTO alert_rules (user_id, kind, distance_m, created_at) SELECT id, 'near', 300, created_at FROM users;
+    DROP TABLE alert_state;
+    """,
 ]
 
 
 def connect(path: str | None = None) -> sqlite3.Connection:
-    conn = sqlite3.connect(path or config.DB_PATH, timeout=10, isolation_level=None)
+    # -- FastAPI runs a sync dependency's setup, the endpoint and its teardown in whichever threadpool worker is free,
+    # so one request's connection can be used from several threads (one at a time, never concurrently).
+    conn = sqlite3.connect(path or config.DB_PATH, timeout=10, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 10000")
