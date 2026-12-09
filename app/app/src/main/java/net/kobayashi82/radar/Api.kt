@@ -36,7 +36,13 @@ data class Friend(
 )
 data class Settings(val userId: Long, val name: String, val ghost: Boolean)
 data class Member(val id: Long, val name: String)
-data class Group(val id: Long, val name: String, val ownerId: Long?, val ownerOnly: Boolean, val members: List<Member>)
+data class Group(
+    val id: Long, val name: String, val ownerId: Long?, val ownerOnly: Boolean, val members: List<Member>,
+    /** Asked to join, not answered yet. */
+    val pending: List<Member>,
+)
+/** Someone asks me to join one of their groups (I'd be seen by everyone there). */
+data class GroupRequest(val groupId: Long, val groupName: String, val byName: String, val members: Int)
 /** One of my alert rules: about [friendId], or everyone in [groupId], or (both null) everyone. */
 data class AlertRule(val id: Long, val friendId: Long?, val groupId: Long?, val kind: String, val distanceM: Double)
 data class BleKey(val friendId: Long, val key: String)
@@ -125,12 +131,35 @@ class Api(private val token: () -> String?) {
         val a = call("GET", "/groups") as JSONArray
         return (0 until a.length()).map { i ->
             val g = a.getJSONObject(i)
-            val m = g.getJSONArray("members")
-            Group(
-                g.getLong("id"), g.getString("name"), g.optLongOrNull("owner_id"), g.getBoolean("owner_only"),
-                (0 until m.length()).map { m.getJSONObject(it).let { x -> Member(x.getLong("id"), x.getString("name")) } },
-            )
+            parseGroup(g)
         }
+    }
+
+    private fun parseGroup(g: JSONObject): Group {
+        fun members(key: String) = g.optJSONArray(key)?.let { m ->
+            (0 until m.length()).map { m.getJSONObject(it).let { x -> Member(x.getLong("id"), x.getString("name")) } }
+        } ?: emptyList()
+        return Group(g.getLong("id"), g.getString("name"), g.optLongOrNull("owner_id"), g.getBoolean("owner_only"),
+            members("members"), members("pending"))
+    }
+
+    /** A group with just me: people come in by code or by request ([addMembers]). */
+    suspend fun createGroup(name: String): Group = parseGroup(call("POST", "/groups", JSONObject().put("name", name.trim())) as JSONObject)
+
+    /** Asks people I already see to join (each accepts or refuses). */
+    suspend fun addMembers(groupId: Long, userIds: Collection<Long>) {
+        call("POST", "/groups/$groupId/requests", JSONObject().put("user_ids", JSONArray(userIds.toList())))
+    }
+
+    suspend fun groupRequests(): List<GroupRequest> {
+        val a = call("GET", "/group-requests") as JSONArray
+        return (0 until a.length()).map { i ->
+            a.getJSONObject(i).let { GroupRequest(it.getLong("group_id"), it.getString("group_name"), it.getString("by_name"), it.getInt("members")) }
+        }
+    }
+
+    suspend fun answerGroupRequest(groupId: Long, accept: Boolean) {
+        if (accept) call("POST", "/group-requests/$groupId/accept") else call("DELETE", "/group-requests/$groupId")
     }
 
     suspend fun editGroup(id: Long, name: String? = null, ownerOnly: Boolean? = null) {
@@ -265,6 +294,10 @@ class Api(private val token: () -> String?) {
         path == "/invites" && status == 403 -> "En ese grupo solo invita quien lo creó"
         path == "/invites" && status == 409 -> "Tienes demasiados grupos"
         path == "/invites" && status == 422 -> "Ponle un nombre al grupo (máximo 40 letras)"
+        path.startsWith("/groups") && path.endsWith("/requests") && status == 403 -> "En ese grupo solo añade gente quien lo creó"
+        path.startsWith("/groups") && status == 409 -> "Tienes demasiados grupos"
+        path.startsWith("/groups") && status == 422 -> "Ponle un nombre al grupo (máximo 40 letras)"
+        path.startsWith("/group-requests") && status == 404 -> "Esa invitación ya no existe"
         path.startsWith("/groups") && status == 403 -> "Eso solo lo puede hacer quien creó el grupo"
         path.startsWith("/groups") && status == 404 -> "Ya no estás en ese grupo"
         path.startsWith("/alerts") && status == 409 -> "Tienes demasiados avisos"

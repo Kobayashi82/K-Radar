@@ -47,7 +47,7 @@ class MainActivity : ComponentActivity() {
                     vm.go(
                         when (ui.screen) {
                             Screen.Diagnostics -> Screen.Settings
-                            Screen.Find -> Screen.Radar
+                            Screen.Find -> Screen.Main
                             else -> Screen.Main
                         },
                     )

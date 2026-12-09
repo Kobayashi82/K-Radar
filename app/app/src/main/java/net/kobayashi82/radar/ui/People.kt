@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -348,7 +349,7 @@ fun RuleDialog(
 @Composable
 fun GroupDialog(
     g: Group, myId: Long, busy: Boolean,
-    onInvite: () -> Unit, onRename: (String) -> Unit, onOwnerOnly: (Boolean) -> Unit,
+    onInvite: () -> Unit, onAdd: () -> Unit, onRename: (String) -> Unit, onOwnerOnly: (Boolean) -> Unit,
     onRemove: (Member) -> Unit, onLeave: () -> Unit, onDelete: () -> Unit, onClose: () -> Unit,
 ) {
     val owner = g.ownerId == myId
@@ -381,6 +382,12 @@ fun GroupDialog(
                         }
                     }
                 }
+                g.pending.forEach { m ->
+                    Text(
+                        "${m.name} (pendiente de aceptar)", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                }
                 if (owner) {
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -396,7 +403,10 @@ fun GroupDialog(
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (canInvite(g, myId)) TextButton(onClick = onInvite) { Text("Invitar") }
+                    if (canInvite(g, myId)) {
+                        TextButton(onClick = onAdd) { Text("Añadir personas") }
+                        TextButton(onClick = onInvite) { Text("Código") }
+                    }
                     if (owner) {
                         if (renaming) TextButton(enabled = name.isNotBlank(), onClick = { onRename(name); renaming = false }) { Text("Guardar nombre") }
                         else TextButton(onClick = { renaming = true }) { Text("Cambiar nombre") }
@@ -436,4 +446,57 @@ fun GroupDialog(
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancelar") } },
         )
     }
+}
+
+/** Pick people I already see to join [g]: each gets a request and decides (they'd be seen by the whole group). */
+@Composable
+fun AddMembersDialog(g: Group, friends: List<Friend>, busy: Boolean, onAdd: (Set<Long>) -> Unit, onClose: () -> Unit) {
+    val inside = g.members.map { it.id }.toSet() + g.pending.map { it.id }
+    val candidates = friends.filter { it.id !in inside }.sortedBy { it.name.lowercase() }
+    var picked by remember { mutableStateOf(setOf<Long>()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Añadir a «${g.name}»") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                if (candidates.isEmpty()) {
+                    Text(
+                        "Todos los de tu lista ya están (o pendientes). A alguien nuevo, invítale con un código.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        "Les llegará la invitación y cada uno decide si entra.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (candidates.size > 8) {
+                        OutlinedTextField(
+                            value = query, onValueChange = { query = it.take(40) }, singleLine = true,
+                            placeholder = { Text("Buscar") }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        )
+                    }
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 6.dp)) {
+                        candidates.filter { query.isBlank() || it.name.lowercase().contains(query.trim().lowercase()) }.forEach { f ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    picked = if (f.id in picked) picked - f.id else picked + f.id
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = f.id in picked, onCheckedChange = { on -> picked = if (on) picked + f.id else picked - f.id })
+                                Text(f.name)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && picked.isNotEmpty(), onClick = { onAdd(picked); onClose() }) {
+                Text(if (picked.size > 1) "Añadir a ${picked.size}" else "Añadir")
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
+    )
 }

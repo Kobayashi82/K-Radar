@@ -359,6 +359,9 @@ object Tracker {
                 val until = message.optLong("until") * 1000
                 if (until > System.currentTimeMillis()) scope.launch { boost(until, "push") }
             }
+            "group" -> if (ageS < 86_400) {
+                Notifications.groupRequest(app, message.optString("group"), message.optString("by"))
+            }
             "alert" -> if (ageS < 600) {
                 scope.launch {
                     val name = message.optString("name")

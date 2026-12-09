@@ -72,6 +72,21 @@ object Notifications {
         context.getSystemService(NotificationManager::class.java).notify(id, n)
     }
 
+    /** «Koba te añade a «Trabajo»»: accept or refuse in the app. */
+    fun groupRequest(context: Context, group: String, by: String) {
+        DiagLog.add("Invitación al grupo «$group»")
+        if (!allowed(context)) return
+        val n = Notification.Builder(context, CH_ALERTS)
+            .setSmallIcon(R.drawable.ic_stat_radar)
+            .setContentTitle("$by te añade a «$group»")
+            .setContentText("Ábrela para aceptar o rechazar: si entras, te verán todos los del grupo")
+            .setContentIntent(openApp(context))
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_SOCIAL)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(900 + (group.hashCode() and 0x3f), n)
+    }
+
     fun allowed(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 }

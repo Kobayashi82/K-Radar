@@ -91,7 +91,7 @@ fun FindScreen(vm: AppViewModel, ui: UiState) {
             TopAppBar(
                 title = { Text("Buscar a $name") },
                 navigationIcon = {
-                    IconButton(onClick = { vm.go(Screen.Radar) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver") }
+                    IconButton(onClick = { vm.go(Screen.Main) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver") }
                 },
                 actions = { TextButton(onClick = { bins.fill(Double.NaN); version++ }) { Text("Empezar de nuevo") } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),

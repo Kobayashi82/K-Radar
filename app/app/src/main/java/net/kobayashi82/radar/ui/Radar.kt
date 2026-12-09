@@ -76,7 +76,16 @@ import net.kobayashi82.radar.Screen
 import net.kobayashi82.radar.UiState
 import net.kobayashi82.radar.ble.Ble
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.ui.text.style.TextAlign
+import net.kobayashi82.radar.RadarFilter
+import net.kobayashi82.radar.update.UpdateState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -145,9 +154,13 @@ private fun marks(me: Fix, friends: List<FriendPosition>, colorOf: (Long) -> Col
     Mark(f, colorOf(f.id), d, Geo.bearingDeg(me.lat, me.lon, f.lat, f.lon), spread, (nowS - f.ts).coerceAtLeast(0), ble[f.id])
 }
 
+/**
+ * The home: the radar, with who it shows (everyone, a group, «Otros», one person) and, below, the list of those on it
+ * by distance. Inviting and entering a code from the icon at the top; the people and groups in their own screen.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RadarScreen(vm: AppViewModel, ui: UiState) {
+fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () -> Unit, onAllowLocation: () -> Unit) {
     val context = LocalContext.current
     val compass = remember { Compass(context) }
     val fix = ui.myFix
@@ -164,48 +177,67 @@ fun RadarScreen(vm: AppViewModel, ui: UiState) {
             nowS = System.currentTimeMillis() / 1000
         }
     }
+    var menu by remember { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var accepting by rememberSaveable { mutableStateOf(false) }
 
     val allFriends = ui.friends
     val colorOf = { id: Long -> FRIEND_COLORS[(allFriends.indexOfFirst { it.id == id }.coerceAtLeast(0)) % FRIEND_COLORS.size] }
-    val shown = if (ui.radarIds.isEmpty()) ui.radarFriends else ui.radarFriends.filter { it.id in ui.radarIds }
+    val ids = ui.radarIds
+    val shown = if (ids == null) ui.radarFriends else ui.radarFriends.filter { it.id in ids }
     val list = if (fix == null) emptyList() else marks(fix, shown, colorOf, nowS, ui.ble)
+    val filter = ui.radarFilter
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Radar") },
-                navigationIcon = {
-                    IconButton(onClick = { vm.go(Screen.Main) }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
-                    }
-                },
+                title = { Text("K-Radar", fontWeight = FontWeight.Bold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                actions = {
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.PersonAdd, contentDescription = "Invitar o meter un código") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Invitar con un código") }, onClick = { menu = false; choosing = true })
+                            DropdownMenuItem(text = { Text("Tengo un código") }, onClick = { menu = false; accepting = true })
+                        }
+                    }
+                    IconButton(onClick = { vm.go(Screen.People) }) { Icon(Icons.Filled.Groups, contentDescription = "Personas y grupos") }
+                    IconButton(onClick = { vm.go(Screen.Settings) }) { Icon(Icons.Filled.Settings, contentDescription = "Ajustes") }
+                },
             )
         },
     ) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).navigationBarsPadding().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // -- Who is on the radar
-            if (allFriends.size > 1) {
+            HomeBanners(vm, ui, update, onInstallUpdate, onAllowLocation)
+
+            // -- Who is on the radar: by group (scales to many people), or the one picked in the list
+            val others = allFriends.any { it.direct } && ui.groups.isNotEmpty()
+            if (ui.groups.isNotEmpty() || filter.kind == RadarFilter.Kind.Person) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    allFriends.forEach { f ->
-                        val on = ui.radarIds.isEmpty() || f.id in ui.radarIds
+                    FilterChip(filter.kind == RadarFilter.Kind.All, { vm.setRadarFilter(RadarFilter()) }, { Text("Todos") })
+                    if (filter.kind == RadarFilter.Kind.Person) {
+                        val name = allFriends.firstOrNull { it.id == filter.id }?.name ?: "…"
                         FilterChip(
-                            selected = on,
-                            onClick = {
-                                val current = if (ui.radarIds.isEmpty()) allFriends.map { it.id }.toSet() else ui.radarIds
-                                val next = if (on) current - f.id else current + f.id
-                                vm.setRadarIds(if (next.size == allFriends.size) emptySet() else next.ifEmpty { setOf(f.id) })
-                            },
-                            label = { Text(f.name) },
-                            leadingIcon = { Box(Modifier.size(10.dp).background(colorOf(f.id), CircleShape)) },
+                            true, { vm.setRadarFilter(RadarFilter()) }, { Text(name) },
+                            leadingIcon = { Box(Modifier.size(10.dp).background(colorOf(filter.id ?: 0), CircleShape)) },
+                            trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Ver a todos", Modifier.size(16.dp)) },
                         )
                     }
+                    ui.groups.forEach { g ->
+                        FilterChip(
+                            filter.kind == RadarFilter.Kind.Group && filter.id == g.id,
+                            { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Group, g.id)) }, { Text(g.name) },
+                        )
+                    }
+                    if (others) {
+                        FilterChip(filter.kind == RadarFilter.Kind.Others, { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Others)) }, { Text("Otros") })
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
             }
 
             HeadingReadout(heading?.degrees)
@@ -228,7 +260,6 @@ fun RadarScreen(vm: AppViewModel, ui: UiState) {
             }
             if (list.size == 1) BigReadout(list[0], heading?.degrees) { vm.openFind(list[0].friend.id) }
 
-            Spacer(Modifier.height(8.dp))
             val someoneNear = list.any { it.distance < 300 }
             val notice = when {
                 fix == null -> "Buscando tu ubicación…"
@@ -239,16 +270,49 @@ fun RadarScreen(vm: AppViewModel, ui: UiState) {
                 else -> "Sostén el móvil plano, con la parte de arriba hacia delante"
             }
             Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(12.dp))
 
-            if (fix != null && list.isEmpty()) {
+            if (ui.friendsLoaded && allFriends.isEmpty()) {
                 Text(
-                    "Nadie a la vista: tus amigos aún no han compartido su ubicación (o están en modo fantasma).",
+                    "Aún no tienes a nadie. Pulsa el icono de arriba para invitar con un código, o para escribir el que te " +
+                        "hayan dado.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                )
+                Button(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) { Text("Invitar") }
+            } else if (fix != null && list.isEmpty()) {
+                Text(
+                    if (ids != null && ids.isEmpty()) "Aquí no hay nadie más que tú." else "Nadie a la vista: aún no han compartido su ubicación (o están en modo fantasma).",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             list.sortedBy { it.distance }.forEach { m -> MarkRow(m, heading?.degrees) { vm.openFind(m.friend.id) } }
+            // -- In the filter but without a position (never shared, or in ghost mode)
+            val missing = allFriends.filter { (ids == null || it.id in ids) && list.none { m -> m.friend.id == it.id } }
+            if (missing.isNotEmpty() && list.isNotEmpty()) {
+                Text(
+                    "Sin ubicación: " + missing.joinToString(", ") { it.name },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    if (choosing) {
+        InviteChooser(ui.groups, vm.myId, ui.busy, onPick = { groupId, newGroup ->
+            choosing = false
+            vm.createInvite(groupId, newGroup)
+        }) { choosing = false }
+    }
+    ui.invite?.let { InviteCodeDialog(it) { vm.closeInvite() } }
+    val linkCode = ui.pendingCode
+    if (accepting || linkCode != null) {
+        AcceptDialog(
+            busy = ui.busy, initial = linkCode ?: "",
+            onAccept = { code -> vm.acceptInvite(code) { accepting = false; vm.codeUsed() } },
+        ) {
+            accepting = false
+            vm.codeUsed()
         }
     }
 }

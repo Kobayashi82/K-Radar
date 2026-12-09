@@ -394,6 +394,13 @@ primera vez que hace falta (tabla aparte, no en `pairs`).
   En la app: lista por grupos (y «Otros»), hoja de cada amigo (por dónde os veis, tus avisos sobre él, los suyos sobre
   ti) y de cada grupo; Ajustes con avisos, grupos y «Notificación fija → Ocultar». Radar con zoom (dos dedos o
   +/−, «Ajustar») y etiquetas colocadas en el primer hueco libre alrededor de su punto.
+- App 0.8.0 (servidor: migración 5): la pantalla principal es el radar, con un filtro por grupo («Todos», cada grupo,
+  «Otros» o una persona elegida en la lista) y debajo los que salen en él por distancia; arriba, un icono para invitar
+  o meter un código, otro para «Personas» y Ajustes. «Personas»: grupos plegables con su número, filas compactas,
+  buscador a partir de 7 personas y «Nuevo grupo». A un grupo se puede **añadir a gente que ya ves**
+  (`POST /groups/{id}/requests`): le llega «Koba te añade a «Trabajo»» (push y aviso en la app) y no entra hasta
+  aceptar, porque le verían desconocidos. Como el radar es lo primero que se ve, con la app abierta se piden las
+  posiciones como con el radar abierto (§5.4): los que estén a menos de 1 km pasan a `CLOSE` mientras tanto.
 
 ---
 

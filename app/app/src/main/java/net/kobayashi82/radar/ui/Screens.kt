@@ -28,12 +28,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -77,7 +79,8 @@ import net.kobayashi82.radar.AppViewModel
 import net.kobayashi82.radar.BuildConfig
 import net.kobayashi82.radar.Config
 import net.kobayashi82.radar.Friend
-import net.kobayashi82.radar.Group
+import net.kobayashi82.radar.Invite
+import net.kobayashi82.radar.RadarFilter
 import net.kobayashi82.radar.Screen
 import net.kobayashi82.radar.UiState
 import net.kobayashi82.radar.tracker.Notifications
@@ -103,12 +106,12 @@ fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         when {
             !ui.registered -> RegisterScreen(ui.busy, ui.pendingCode) { name, code -> vm.register(name, code) }
-            ui.screen == Screen.Radar -> RadarScreen(vm, ui)
+            ui.screen == Screen.People -> PeopleScreen(vm, ui)
             ui.screen == Screen.Setup -> SetupScreen(vm)
             ui.screen == Screen.Diagnostics -> DiagnosticsScreen(vm, ui)
             ui.screen == Screen.Find -> FindScreen(vm, ui)
             ui.screen == Screen.Settings -> SettingsScreen(vm, ui, update, onInstallUpdate)
-            else -> MainScreen(vm, ui, update, onInstallUpdate, onAllowLocation)
+            else -> RadarScreen(vm, ui, update, onInstallUpdate, onAllowLocation)
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding())
     }
@@ -180,127 +183,178 @@ private fun RegisterScreen(busy: Boolean, linkCode: String?, onRegister: (String
     }
 }
 
-// ── main: the friends, by group ──────────────────────────────────────
+// ── the home's banners (above the radar) ──────────────────────────────
+
+/** Update, ghost mode, location, setup, groups I'm asked to join, and when my position last went. */
+@Composable
+fun HomeBanners(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () -> Unit, onAllowLocation: () -> Unit) {
+    UpdateBanner(update, onInstallUpdate)
+    ui.requests.forEach { r ->
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("${r.byName} te añade a «${r.groupName}»", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                Text(
+                    "Si entras, os veréis los ${r.members + 1} del grupo, también quien no conozcas.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(enabled = !ui.busy, onClick = { vm.answerRequest(r, false) }) { Text("Rechazar") }
+                    Button(enabled = !ui.busy, onClick = { vm.answerRequest(r, true) }) { Text("Entrar") }
+                }
+            }
+        }
+    }
+    when {
+        ui.settings?.ghost == true -> GhostBanner { vm.setGhost(false) }
+        ui.locationAllowed == false -> LocationBanner(onAllowLocation)
+        else -> {
+            SetupBanner(ui, onOpen = { vm.go(Screen.Setup) }, onHide = { vm.hideSetupHint() })
+            LocationStatus(ui)
+        }
+    }
+}
+
+/** The 5-digit code just made, for a group or for me. */
+@Composable
+fun InviteCodeDialog(invite: Invite, onClose: () -> Unit) {
+    CodeDialog(
+        invite, if (invite.groupName != null) "Invitación a «${invite.groupName}»" else "Tu código de invitación",
+        "Que lo escriba en «Tengo un código» (o al entrar por primera vez en K-Radar). " +
+            if (invite.groupName != null) "Entrará en el grupo y os veréis todos." else "Os veréis solo vosotros dos.",
+        onClose = onClose,
+    )
+}
+
+// ── people: everyone, by group, made for many ─────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () -> Unit,
-                       onAllowLocation: () -> Unit) {
-    var accepting by rememberSaveable { mutableStateOf(false) }
-    var choosing by rememberSaveable { mutableStateOf(false) }
+private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var folded by rememberSaveable { mutableStateOf(setOf<String>()) }
     var friendSheet by remember { mutableStateOf<Long?>(null) }
     var groupSheet by remember { mutableStateOf<Long?>(null) }
+    var adding by remember { mutableStateOf<Long?>(null) }
+    var naming by rememberSaveable { mutableStateOf(false) }
     var newRule by remember { mutableStateOf<RuleTarget?>(null) }
+    val q = query.trim().lowercase()
+    val match = { f: Friend -> q.isEmpty() || f.name.lowercase().contains(q) }
+    val sorted = ui.friends.sortedWith(compareBy(nullsLast()) { it.distanceM })
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("K-Radar", fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                actions = {
-                    IconButton(onClick = { vm.openRadar(emptySet()) }, enabled = ui.friends.isNotEmpty()) {
-                        Icon(Icons.Filled.LocationOn, contentDescription = "Radar")
-                    }
-                    IconButton(onClick = { vm.refresh() }, enabled = !ui.busy) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Actualizar")
-                    }
-                    IconButton(onClick = { vm.go(Screen.Settings) }) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Ajustes")
+                title = { Text("Personas") },
+                navigationIcon = {
+                    IconButton(onClick = { vm.go(Screen.Main) }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
                     }
                 },
+                actions = {
+                    IconButton(onClick = { naming = true }) { Icon(Icons.Filled.GroupAdd, contentDescription = "Nuevo grupo") }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
-        },
-        bottomBar = {
-            Row(
-                Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Button(onClick = { choosing = true }, enabled = !ui.busy, modifier = Modifier.weight(1f).height(52.dp)) {
-                    Text("Invitar")
-                }
-                OutlinedButton(onClick = { accepting = true }, modifier = Modifier.weight(1f).height(52.dp)) {
-                    Text("Tengo un código")
-                }
-            }
         },
     ) { padding ->
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding),
+            Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item { UpdateBanner(update, onInstallUpdate) }
-            if (ui.settings?.ghost == true) item { GhostBanner { vm.setGhost(false) } }
-            else if (ui.locationAllowed == false) item { LocationBanner(onAllowLocation) }
-            else {
-                item { SetupBanner(ui, onOpen = { vm.go(Screen.Setup) }, onHide = { vm.hideSetupHint() }) }
-                item { LocationStatus(ui) }
-            }
-            if (ui.busy && !ui.friendsLoaded) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (ui.friendsLoaded && ui.friends.isEmpty() && ui.groups.isEmpty()) {
-                item {
-                    Text(
-                        "Aún no tienes a nadie. Pulsa «Invitar» y dile el código a quien quieras (solo contigo o en un " +
-                            "grupo), o escribe el que te hayan dado en «Tengo un código».",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 32.dp, horizontal = 8.dp),
-                        textAlign = TextAlign.Center,
+            if (ui.friends.size > 6) {
+                item(key = "search") {
+                    OutlinedTextField(
+                        value = query, onValueChange = { query = it.take(40) }, singleLine = true,
+                        placeholder = { Text("Buscar") }, leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     )
                 }
             }
-            val card = @Composable { f: Friend ->
-                FriendCard(f, onClick = { vm.openRadar(setOf(f.id)) }, onMore = { friendSheet = f.id })
+            if (ui.friendsLoaded && ui.friends.isEmpty() && ui.groups.isEmpty()) {
+                item {
+                    Text(
+                        "Aún no tienes a nadie. Invita desde el icono de arriba en el radar, o crea un grupo con el botón " +
+                            "de esta pantalla.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 8.dp),
+                    )
+                }
             }
-            if (ui.groups.isEmpty()) {
-                items(ui.friends, key = { it.id }) { card(it) }
-            } else {
-                ui.groups.forEach { g ->
-                    item(key = "g${g.id}") { GroupHeader(g) { groupSheet = g.id } }
-                    val members = ui.friends.filter { g.id in it.groups }
-                    if (members.isEmpty()) {
-                        item(key = "g${g.id}-empty") {
-                            Text(
-                                "Solo estás tú. Pulsa «Invitar» para meter a alguien.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
+            val sections = ui.groups.map { g -> Triple("g${g.id}", g, sorted.filter { g.id in it.groups }) } +
+                listOf(Triple("others", null, sorted.filter { it.direct }))
+            sections.forEach { (key, g, people) ->
+                if (g == null && (people.isEmpty() || ui.groups.isEmpty())) return@forEach
+                val shown = people.filter(match)
+                if (q.isNotEmpty() && shown.isEmpty()) return@forEach
+                val open = key !in folded || q.isNotEmpty()
+                item(key = key) {
+                    PeopleHeader(
+                        title = g?.name ?: "Otros",
+                        subtitle = when {
+                            g == null -> "Emparejados contigo, fuera de los grupos"
+                            g.members.size == 1 -> "Solo tú" + if (g.pending.isNotEmpty()) " · ${g.pending.size} pendiente" + (if (g.pending.size > 1) "s" else "") else ""
+                            else -> "${g.members.size} personas" + if (g.pending.isNotEmpty()) " · ${g.pending.size} pendiente" + (if (g.pending.size > 1) "s" else "") else ""
+                        },
+                        open = open,
+                        onToggle = { folded = if (key in folded) folded - key else folded + key },
+                        onRadar = if (g != null) ({ vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Group, g.id)) })
+                        else ({ vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Others)) }),
+                        onMore = g?.let { { groupSheet = it.id } },
+                    )
+                }
+                if (open) {
+                    if (g != null && people.isEmpty()) {
+                        item(key = "$key-empty") {
+                            TextButton(onClick = { adding = g.id }) { Text("Añadir personas") }
                         }
                     }
-                    items(members, key = { "g${g.id}-${it.id}" }) { card(it) }
+                    items(shown, key = { "$key-${it.id}" }) { f ->
+                        PersonRow(f, onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
+                    }
                 }
-                val direct = ui.friends.filter { it.direct }
-                if (direct.isNotEmpty()) {
-                    item(key = "others") { SectionTitle("Otros") }
-                    items(direct, key = { "d-${it.id}" }) { card(it) }
+            }
+            // -- No groups yet: just everyone
+            if (ui.groups.isEmpty()) {
+                items(sorted.filter(match), key = { "all-${it.id}" }) { f ->
+                    PersonRow(f, onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
                 }
             }
         }
     }
 
-    if (choosing) {
-        InviteChooser(ui.groups, vm.myId, ui.busy, onPick = { groupId, newGroup ->
-            choosing = false
-            vm.createInvite(groupId, newGroup)
-        }) { choosing = false }
-    }
-    ui.invite?.let {
-        CodeDialog(
-            it, if (it.groupName != null) "Invitación a «${it.groupName}»" else "Tu código de invitación",
-            "Que lo escriba en «Tengo un código» (o al entrar por primera vez en K-Radar). " +
-                if (it.groupName != null) "Entrará en el grupo y os veréis todos." else "Os veréis solo vosotros dos.",
-            onClose = { vm.closeInvite() },
+    if (naming) {
+        var name by rememberSaveable { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text("Nuevo grupo") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = name, onValueChange = { name = it.take(40) }, singleLine = true,
+                        label = { Text("Nombre") }, placeholder = { Text("Familia, Trabajo…") },
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Luego añades a gente de tu lista (cada uno acepta) o invitas con un código.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank() && !ui.busy, onClick = {
+                    naming = false
+                    vm.createGroup(name) { g -> if (ui.friends.isNotEmpty()) adding = g.id }
+                }) { Text("Crear") }
+            },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancelar") } },
         )
     }
-    val linkCode = ui.pendingCode
-    if (accepting || linkCode != null) {
-        AcceptDialog(
-            busy = ui.busy, initial = linkCode ?: "",
-            onAccept = { code -> vm.acceptInvite(code) { accepting = false; vm.codeUsed() } },
-        ) {
-            accepting = false
-            vm.codeUsed()
-        }
-    }
+    ui.invite?.let { InviteCodeDialog(it) { vm.closeInvite() } }
     friendSheet?.let { id ->
         val f = ui.friends.firstOrNull { it.id == id }
         if (f == null) friendSheet = null
@@ -318,6 +372,7 @@ private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onIns
         else GroupDialog(
             g, vm.myId, ui.busy,
             onInvite = { groupSheet = null; vm.createInvite(g.id) },
+            onAdd = { adding = g.id },
             onRename = { vm.renameGroup(g, it) },
             onOwnerOnly = { vm.setOwnerOnly(g, it) },
             onRemove = { vm.removeMember(g, it) },
@@ -326,81 +381,72 @@ private fun MainScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onIns
             onClose = { groupSheet = null },
         )
     }
+    adding?.let { id ->
+        val g = ui.groups.firstOrNull { it.id == id }
+        if (g == null) adding = null
+        else AddMembersDialog(g, ui.friends, ui.busy, onAdd = { vm.addMembers(g, it) }, onClose = { adding = null })
+    }
     newRule?.let { t ->
         RuleDialog(ui.friends, ui.groups, t, ui.busy, onSave = { f, g, k, d -> vm.addRule(f, g, k, d) }) { newRule = null }
     }
 }
 
 @Composable
-private fun GroupHeader(g: Group, onOpen: () -> Unit) {
+private fun PeopleHeader(title: String, subtitle: String, open: Boolean, onToggle: () -> Unit, onRadar: () -> Unit, onMore: (() -> Unit)?) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(top = 10.dp, start = 4.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(top = 12.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Icon(
+            if (open) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = if (open) "Plegar" else "Desplegar", tint = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.width(4.dp))
         Column(Modifier.weight(1f)) {
-            Text(g.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            Text(
-                if (g.members.size == 1) "Solo tú" else "${g.members.size} personas",
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        IconButton(onClick = onOpen) { Icon(Icons.Filled.MoreVert, contentDescription = "Grupo") }
+        IconButton(onClick = onRadar) { Icon(Icons.Filled.Radar, contentDescription = "Ver en el radar") }
+        if (onMore != null) IconButton(onClick = onMore) { Icon(Icons.Filled.MoreVert, contentDescription = "Grupo") }
     }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
+/** One person, compact: initial, name (and a small bell if they have alerts about me), distance and how fresh. */
 @Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 14.dp, start = 4.dp),
-    )
-}
-
-@Composable
-private fun FriendCard(f: Friend, onClick: () -> Unit, onMore: () -> Unit) {
-    Card(
-        onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = RoundedCornerShape(16.dp),
+private fun PersonRow(f: Friend, onClick: () -> Unit, onMore: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(f.name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(f.name, style = MaterialTheme.typography.titleMedium)
-                    if (f.watching.isNotEmpty()) {
-                        // -- Discreet: this friend gets alerts about me (details in the sheet)
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            Icons.Filled.Notifications, contentDescription = "Tiene avisos sobre ti",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-                val seen = f.lastSeen?.let { "Visto ${formatAgo(it)}" } ?: "Sin datos"
-                Text(seen, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (f.distanceM != null && f.bearingDeg != null) {
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(formatDistance(f.distanceM), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("↑", modifier = Modifier.rotate(f.bearingDeg.toFloat()), color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(4.dp))
-                        Text(compassPoint(f.bearingDeg), style = MaterialTheme.typography.bodySmall)
-                        f.positionTs?.let {
-                            Text(" · ${formatAgo(it)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-            IconButton(onClick = onMore) { Icon(Icons.Filled.MoreVert, contentDescription = "Más") }
+        Box(
+            Modifier.size(34.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(f.name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
         }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(f.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                if (f.watching.isNotEmpty()) {
+                    // -- Discreet: this person gets alerts about me (details in their sheet)
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        Icons.Filled.Notifications, contentDescription = "Tiene avisos sobre ti",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+            val where = when {
+                f.distanceM != null -> formatDistance(f.distanceM) + (f.bearingDeg?.let { " " + compassPoint(it) } ?: "") +
+                    (f.positionTs?.let { " · " + formatAgo(it) } ?: "")
+                f.lastSeen != null -> "Sin ubicación · visto ${formatAgo(f.lastSeen)}"
+                else -> "Sin ubicación"
+            }
+            Text(where, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+        IconButton(onClick = onMore) { Icon(Icons.Filled.MoreVert, contentDescription = "Más") }
     }
 }
 
@@ -521,6 +567,7 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
     var renaming by rememberSaveable { mutableStateOf(false) }
     var removing by remember { mutableStateOf<Friend?>(null) }
     var groupSheet by remember { mutableStateOf<Long?>(null) }
+    var adding by remember { mutableStateOf<Long?>(null) }
     var newRule by remember { mutableStateOf<RuleTarget?>(null) }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -581,7 +628,7 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
             if (ui.groups.isEmpty()) {
                 item {
                     Text(
-                        "Ninguno. Se crean desde «Invitar» → «Nuevo grupo».",
+                        "Ninguno. Se crean en Personas (el icono de arriba en el radar) o al invitar.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp),
                     )
                 }
@@ -677,19 +724,14 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
             onClose = { vm.closeTransfer() },
         )
     }
-    ui.invite?.let {
-        CodeDialog(
-            it, if (it.groupName != null) "Invitación a «${it.groupName}»" else "Tu código de invitación",
-            "Que lo escriba en «Tengo un código» (o al entrar por primera vez en K-Radar).",
-            onClose = { vm.closeInvite() },
-        )
-    }
+    ui.invite?.let { InviteCodeDialog(it) { vm.closeInvite() } }
     groupSheet?.let { id ->
         val g = ui.groups.firstOrNull { it.id == id }
         if (g == null) groupSheet = null
         else GroupDialog(
             g, vm.myId, ui.busy,
             onInvite = { groupSheet = null; vm.createInvite(g.id) },
+            onAdd = { adding = g.id },
             onRename = { vm.renameGroup(g, it) },
             onOwnerOnly = { vm.setOwnerOnly(g, it) },
             onRemove = { vm.removeMember(g, it) },
@@ -697,6 +739,11 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
             onDelete = { vm.deleteGroup(g) },
             onClose = { groupSheet = null },
         )
+    }
+    adding?.let { id ->
+        val g = ui.groups.firstOrNull { it.id == id }
+        if (g == null) adding = null
+        else AddMembersDialog(g, ui.friends, ui.busy, onAdd = { vm.addMembers(g, it) }, onClose = { adding = null })
     }
     newRule?.let { t ->
         RuleDialog(ui.friends, ui.groups, t, ui.busy, onSave = { f, g, k, d -> vm.addRule(f, g, k, d) }) { newRule = null }
