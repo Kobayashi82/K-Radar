@@ -135,7 +135,7 @@ fun SetupScreen(vm: AppViewModel) {
             TopAppBar(
                 title = { Text("Con la app cerrada") },
                 navigationIcon = {
-                    IconButton(onClick = { vm.go(Screen.Main) }) {
+                    IconButton(onClick = { vm.back() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
                     }
                 },

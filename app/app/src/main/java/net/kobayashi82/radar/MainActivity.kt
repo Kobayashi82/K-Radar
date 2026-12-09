@@ -43,15 +43,7 @@ class MainActivity : ComponentActivity() {
             RadarTheme {
                 val ui by vm.ui.collectAsState()
                 val update by Updater.state.collectAsState()
-                BackHandler(enabled = ui.registered && ui.screen != Screen.Main) {
-                    vm.go(
-                        when (ui.screen) {
-                            Screen.Diagnostics -> Screen.Settings
-                            Screen.Find -> Screen.Main
-                            else -> Screen.Main
-                        },
-                    )
-                }
+                BackHandler(enabled = ui.registered && ui.screen != Screen.Main) { vm.back() }
                 App(vm, ui, update, onInstallUpdate = ::onInstallUpdate, onAllowLocation = ::askLocation)
             }
         }

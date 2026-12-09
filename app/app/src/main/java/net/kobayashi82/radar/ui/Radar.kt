@@ -85,6 +85,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.text.style.TextAlign
@@ -206,6 +207,7 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
                             DropdownMenuItem(text = { Text("Tengo un código") }, onClick = { menu = false; accepting = true })
                         }
                     }
+                    IconButton(onClick = { vm.go(Screen.Alerts) }) { Icon(Icons.Filled.Notifications, contentDescription = "Avisos") }
                     IconButton(onClick = { vm.go(Screen.People) }) { Icon(Icons.Filled.Groups, contentDescription = "Personas y grupos") }
                     IconButton(onClick = { vm.go(Screen.Settings) }) { Icon(Icons.Filled.Settings, contentDescription = "Ajustes") }
                 },

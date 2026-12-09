@@ -16,7 +16,7 @@ import net.kobayashi82.radar.update.Release
 import net.kobayashi82.radar.update.Updater
 
 /** Main is the radar (the home); People, the list of everyone by group. */
-enum class Screen { Main, People, Settings, Setup, Diagnostics, Find }
+enum class Screen { Main, People, Alerts, Settings, Setup, Diagnostics, Find }
 
 /** Who the radar shows: everyone, one group, the direct pairs («Otros») or one person. */
 data class RadarFilter(val kind: Kind = Kind.All, val id: Long? = null) {
@@ -271,7 +271,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         say("Nombre cambiado")
     }
 
+    /** Where «Volver» goes: the screens on the way here (the radar, at the bottom, is not kept). */
+    private val history = ArrayDeque<Screen>()
+
     fun go(screen: Screen) {
+        val from = _ui.value.screen
+        if (screen == Screen.Main) history.clear()
+        else if (screen != from) {
+            history.remove(screen)
+            if (from != Screen.Main) history.addLast(from)
+        }
+        show(screen)
+    }
+
+    /** Back to the screen this one was opened from (the radar if none). */
+    fun back() = show(history.removeLastOrNull() ?: Screen.Main)
+
+    private fun show(screen: Screen) {
         if (screen != Screen.Main && screen != Screen.Find) stopRadar()
         _ui.update { it.copy(screen = screen) }
         if (screen == Screen.Main) startRadar()
@@ -279,7 +295,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** «Buscar» a friend heard over Bluetooth: turn around and watch the signal. */
     fun openFind(friendId: Long) {
-        _ui.update { it.copy(screen = Screen.Find, findId = friendId) }
+        _ui.update { it.copy(findId = friendId) }
+        go(Screen.Find)
         startRadar()
     }
 

@@ -76,7 +76,7 @@ fun DiagnosticsScreen(vm: AppViewModel, ui: UiState) {
             TopAppBar(
                 title = { Text("Diagnóstico") },
                 navigationIcon = {
-                    IconButton(onClick = { vm.go(Screen.Settings) }) {
+                    IconButton(onClick = { vm.back() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
                     }
                 },

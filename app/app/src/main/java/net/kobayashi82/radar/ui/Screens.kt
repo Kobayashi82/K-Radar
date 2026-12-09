@@ -108,6 +108,7 @@ fun App(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () 
         when {
             !ui.registered -> RegisterScreen(ui.busy, ui.pendingCode) { name, code -> vm.register(name, code) }
             ui.screen == Screen.People -> PeopleScreen(vm, ui)
+            ui.screen == Screen.Alerts -> AlertsScreen(vm, ui)
             ui.screen == Screen.Setup -> SetupScreen(vm)
             ui.screen == Screen.Diagnostics -> DiagnosticsScreen(vm, ui)
             ui.screen == Screen.Find -> FindScreen(vm, ui)
@@ -252,7 +253,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
             TopAppBar(
                 title = { Text("Personas") },
                 navigationIcon = {
-                    IconButton(onClick = { vm.go(Screen.Main) }) {
+                    IconButton(onClick = { vm.back() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
                     }
                 },
@@ -589,17 +590,13 @@ private fun GhostBanner(onTurnOff: () -> Unit) {
 private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpdate: () -> Unit) {
     val context = LocalContext.current
     var renaming by rememberSaveable { mutableStateOf(false) }
-    var removing by remember { mutableStateOf<Friend?>(null) }
-    var groupSheet by remember { mutableStateOf<Long?>(null) }
-    var adding by remember { mutableStateOf<Long?>(null) }
-    var newRule by remember { mutableStateOf<RuleTarget?>(null) }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = { Text("Ajustes") },
                 navigationIcon = {
-                    IconButton(onClick = { vm.go(Screen.Main) }) {
+                    IconButton(onClick = { vm.back() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
                     }
                 },
@@ -628,56 +625,6 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
                         Switch(checked = ui.settings?.ghost == true, enabled = !ui.busy && ui.settings != null,
                             onCheckedChange = { vm.setGhost(it) })
                     },
-                )
-            }
-
-            item { Section("Avisos") }
-            if (ui.rules.isEmpty()) {
-                item { Text("Ninguno: no te llegará ningún aviso", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp)) }
-            }
-            items(ui.rules, key = { "r${it.id}" }) { r ->
-                SettingRow(
-                    title = "${ruleTarget(r, ui.friends, ui.groups)} ${ruleWhen(r.kind, r.distanceM)}",
-                    subtitle = if (r.kind == "far") "Cuando se aleje más de eso" else "Cuando se acerque a menos de eso",
-                    trailing = {
-                        IconButton(onClick = { vm.deleteRule(r) }, enabled = !ui.busy) {
-                            Icon(Icons.Filled.Close, contentDescription = "Quitar aviso")
-                        }
-                    },
-                )
-            }
-            item { TextButton(onClick = { newRule = RuleTarget() }) { Text("Añadir aviso") } }
-
-            item { Section("Grupos") }
-            if (ui.groups.isEmpty()) {
-                item {
-                    Text(
-                        "Ninguno. Se crean en Personas (el icono de arriba en el radar) o al invitar.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp),
-                    )
-                }
-            }
-            items(ui.groups, key = { "g${it.id}" }) { g ->
-                SettingRow(
-                    title = g.name,
-                    subtitle = g.members.joinToString(", ") { it.name } + if (g.ownerId == vm.myId) " · lo creaste tú" else "",
-                    trailing = { TextButton(onClick = { groupSheet = g.id }) { Text("Ver") } },
-                )
-            }
-
-            item {
-                val n = ui.friends.size
-                val direct = ui.friends.count { it.direct }
-                SettingRow(
-                    title = "Quién puede verme",
-                    subtitle = when {
-                        n == 0 -> "Nadie"
-                        else -> (if (n == 1) "1 persona" else "$n personas") +
-                            (if (ui.groups.isNotEmpty()) " en ${ui.groups.size} grupo" + (if (ui.groups.size > 1) "s" else "") else "") +
-                            (if (direct > 0 && ui.groups.isNotEmpty()) " y $direct emparejada" + (if (direct > 1) "s" else "") + " aparte" else "") +
-                            ". Para quitar a alguien, su ficha en Personas"
-                    },
-                    trailing = { TextButton(onClick = { vm.go(Screen.People) }) { Text("Ver") } },
                 )
             }
 
@@ -747,31 +694,6 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
             onClose = { vm.closeTransfer() },
         )
     }
-    ui.invite?.let { InviteCodeDialog(it) { vm.closeInvite() } }
-    groupSheet?.let { id ->
-        val g = ui.groups.firstOrNull { it.id == id }
-        if (g == null) groupSheet = null
-        else GroupDialog(
-            g, vm.myId, ui.busy,
-            onInvite = { groupSheet = null; vm.createInvite(g.id) },
-            onAdd = { adding = g.id },
-            onRename = { vm.renameGroup(g, it) },
-            onOwnerOnly = { vm.setOwnerOnly(g, it) },
-            onRemove = { vm.removeMember(g, it) },
-            onLeave = { vm.leaveGroup(g) },
-            onDelete = { vm.deleteGroup(g) },
-            onClose = { groupSheet = null },
-        )
-    }
-    adding?.let { id ->
-        val g = ui.groups.firstOrNull { it.id == id }
-        if (g == null) adding = null
-        else AddMembersDialog(g, ui.friends, ui.busy, onAdd = { vm.addMembers(g, it) }, onClose = { adding = null })
-    }
-    newRule?.let { t ->
-        RuleDialog(ui.friends, ui.groups, t, ui.busy, onSave = { f, g, k, d -> vm.addRule(f, g, k, d) }) { newRule = null }
-    }
-
     if (renaming) {
         var name by rememberSaveable { mutableStateOf(ui.settings?.name ?: "") }
         AlertDialog(
@@ -785,20 +707,6 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
                 TextButton(enabled = name.isNotBlank(), onClick = { vm.rename(name); renaming = false }) { Text("Guardar") }
             },
             dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancelar") } },
-        )
-    }
-    removing?.let { f ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("¿Quitar a ${f.name}?") },
-            text = {
-                Text(
-                    if (f.groups.isEmpty()) "Dejaréis de veros en el radar y de recibir avisos el uno del otro. Para volver, otro código."
-                    else "Dejáis de estar emparejados, pero seguiréis viéndoos por el grupo.",
-                )
-            },
-            confirmButton = { TextButton(onClick = { vm.unpair(f); removing = null }) { Text("Quitar") } },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancelar") } },
         )
     }
 }
@@ -821,5 +729,73 @@ private fun SettingRow(title: String, subtitle: String, trailing: @Composable ()
         }
         Spacer(Modifier.width(8.dp))
         trailing()
+    }
+}
+
+// ── alerts ───────────────────────────────────────────────────────────
+
+/** My alert rules (add, remove) and, discreetly, who gets alerts about me. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AlertsScreen(vm: AppViewModel, ui: UiState) {
+    var newRule by remember { mutableStateOf<RuleTarget?>(null) }
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("Avisos") },
+                navigationIcon = {
+                    IconButton(onClick = { vm.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            )
+        },
+        bottomBar = {
+            Button(
+                onClick = { newRule = RuleTarget() }, enabled = !ui.busy,
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp).height(52.dp),
+            ) { Text("Añadir aviso") }
+        },
+    ) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            if (ui.rules.isEmpty()) {
+                item {
+                    Text(
+                        "Ninguno: no te llegará ningún aviso.", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp, horizontal = 4.dp),
+                    )
+                }
+            }
+            items(ui.rules, key = { "r${it.id}" }) { r ->
+                SettingRow(
+                    title = "${ruleTarget(r, ui.friends, ui.groups)} ${ruleWhen(r.kind, r.distanceM)}",
+                    subtitle = if (r.kind == "far") "Te avisa cuando se aleje más de eso" else "Te avisa cuando se acerque a menos de eso",
+                    trailing = {
+                        IconButton(onClick = { vm.deleteRule(r) }, enabled = !ui.busy) {
+                            Icon(Icons.Filled.Close, contentDescription = "Quitar aviso")
+                        }
+                    },
+                )
+            }
+            val watchers = ui.friends.filter { it.watching.isNotEmpty() }
+            if (watchers.isNotEmpty()) {
+                item { Section("Quién recibe avisos sobre ti") }
+                items(watchers, key = { "w${it.id}" }) { f ->
+                    Text(
+                        "${f.name}: " + f.watching.joinToString(", ") { ruleWhen(it.kind, it.distanceM) },
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+    newRule?.let { t ->
+        RuleDialog(ui.friends, ui.groups, t, ui.busy, onSave = { f, g, k, d -> vm.addRule(f, g, k, d) }) { newRule = null }
     }
 }
