@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -239,6 +240,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
     var groupSheet by remember { mutableStateOf<Long?>(null) }
     var adding by remember { mutableStateOf<Long?>(null) }
     var naming by rememberSaveable { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
     var newRule by remember { mutableStateOf<RuleTarget?>(null) }
     val q = query.trim().lowercase()
     val match = { f: Friend -> q.isEmpty() || f.name.lowercase().contains(q) }
@@ -254,11 +256,23 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
                     }
                 },
-                actions = {
-                    IconButton(onClick = { naming = true }) { Icon(Icons.Filled.GroupAdd, contentDescription = "Nuevo grupo") }
-                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
+        },
+        bottomBar = {
+            Row(
+                Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Button(onClick = { naming = true }, enabled = !ui.busy, modifier = Modifier.weight(1f).height(52.dp)) {
+                    Icon(Icons.Filled.GroupAdd, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Nuevo grupo")
+                }
+                OutlinedButton(onClick = { choosing = true }, enabled = !ui.busy, modifier = Modifier.weight(1f).height(52.dp)) {
+                    Text("Invitar con código")
+                }
+            }
         },
     ) { padding ->
         LazyColumn(
@@ -307,13 +321,17 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                     )
                 }
                 if (open) {
-                    if (g != null && people.isEmpty()) {
-                        item(key = "$key-empty") {
-                            TextButton(onClick = { adding = g.id }) { Text("Añadir personas") }
-                        }
-                    }
                     items(shown, key = { "$key-${it.id}" }) { f ->
                         PersonRow(f, onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
+                    }
+                    if (g != null && canInvite(g, vm.myId) && q.isEmpty()) {
+                        item(key = "$key-add") {
+                            TextButton(onClick = { adding = g.id }) {
+                                Icon(Icons.Filled.PersonAdd, contentDescription = null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (people.isEmpty()) "Añadir personas a «${g.name}»" else "Añadir más")
+                            }
+                        }
                     }
                 }
             }
@@ -353,6 +371,12 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
             },
             dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancelar") } },
         )
+    }
+    if (choosing) {
+        InviteChooser(ui.groups, vm.myId, ui.busy, onPick = { groupId, newGroup ->
+            choosing = false
+            vm.createInvite(groupId, newGroup)
+        }) { choosing = false }
     }
     ui.invite?.let { InviteCodeDialog(it) { vm.closeInvite() } }
     friendSheet?.let { id ->
@@ -641,20 +665,19 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
                 )
             }
 
-            item { Section("Quién puede verme") }
-            if (ui.friends.isEmpty()) {
-                item { Text("Nadie", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp)) }
-            }
-            items(ui.friends, key = { "f${it.id}" }) { f ->
-                val via = ui.groups.filter { it.id in f.groups }.joinToString(", ") { "«${it.name}»" }
+            item {
+                val n = ui.friends.size
+                val direct = ui.friends.count { it.direct }
                 SettingRow(
-                    title = f.name,
+                    title = "Quién puede verme",
                     subtitle = when {
-                        f.direct && via.isNotEmpty() -> "Emparejados, y en $via"
-                        f.direct -> "Emparejados ${formatAgo(f.pairedAt)}"
-                        else -> "Por el grupo $via"
+                        n == 0 -> "Nadie"
+                        else -> (if (n == 1) "1 persona" else "$n personas") +
+                            (if (ui.groups.isNotEmpty()) " en ${ui.groups.size} grupo" + (if (ui.groups.size > 1) "s" else "") else "") +
+                            (if (direct > 0 && ui.groups.isNotEmpty()) " y $direct emparejada" + (if (direct > 1) "s" else "") + " aparte" else "") +
+                            ". Para quitar a alguien, su ficha en Personas"
                     },
-                    trailing = { if (f.direct) TextButton(onClick = { removing = f }) { Text("Quitar") } },
+                    trailing = { TextButton(onClick = { vm.go(Screen.People) }) { Text("Ver") } },
                 )
             }
 

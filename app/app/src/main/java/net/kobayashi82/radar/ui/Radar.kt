@@ -78,6 +78,10 @@ import net.kobayashi82.radar.ble.Ble
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Groups
@@ -208,11 +212,10 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
             )
         },
     ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).navigationBarsPadding().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        // -- The radar stays put; only the list below it scrolls (however many people there are)
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding).navigationBarsPadding()) {
+        val dialSize = min(maxWidth.value, maxHeight.value * 0.5f).dp
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             HomeBanners(vm, ui, update, onInstallUpdate, onAllowLocation)
 
             // -- Who is on the radar: by group (scales to many people), or the one picked in the list
@@ -247,7 +250,7 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
             RadarDial(
                 list, heading?.degrees, Scale(range),
                 onZoom = { factor -> manualRange = (range / factor).coerceIn(RANGE_MIN_M, RANGE_MAX_M) },
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                modifier = Modifier.size(dialSize).align(Alignment.CenterHorizontally),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { manualRange = (range * 2).coerceAtMost(RANGE_MAX_M) }) { Text("−", fontSize = 22.sp) }
@@ -258,43 +261,51 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
                 TextButton(onClick = { manualRange = (range / 2).coerceAtLeast(RANGE_MIN_M) }) { Text("+", fontSize = 22.sp) }
                 TextButton(enabled = manualRange != null, onClick = { manualRange = null }) { Text("Ajustar") }
             }
-            if (list.size == 1) BigReadout(list[0], heading?.degrees) { vm.openFind(list[0].friend.id) }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                item { Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    if (list.size == 1) BigReadout(list[0], heading?.degrees) { vm.openFind(list[0].friend.id) }
 
-            val someoneNear = list.any { it.distance < 300 }
-            val notice = when {
-                fix == null -> "Buscando tu ubicación…"
-                someoneNear && ui.bleState.problem != null && ui.ble.isEmpty() ->
-                    "Para afinar en los últimos metros: ${ui.bleState.problem.lowercase()}"
-                !compass.available -> "Este móvil no tiene brújula: el norte está arriba"
-                heading?.unreliable == true -> "Calibra la brújula: mueve el móvil dibujando un ocho"
-                else -> "Sostén el móvil plano, con la parte de arriba hacia delante"
-            }
-            Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val someoneNear = list.any { it.distance < 300 }
+                    val notice = when {
+                        fix == null -> "Buscando tu ubicación…"
+                        someoneNear && ui.bleState.problem != null && ui.ble.isEmpty() ->
+                            "Para afinar en los últimos metros: ${ui.bleState.problem.lowercase()}"
+                        !compass.available -> "Este móvil no tiene brújula: el norte está arriba"
+                        heading?.unreliable == true -> "Calibra la brújula: mueve el móvil dibujando un ocho"
+                        else -> "Sostén el móvil plano, con la parte de arriba hacia delante"
+                    }
+                    Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-            if (ui.friendsLoaded && allFriends.isEmpty()) {
-                Text(
-                    "Aún no tienes a nadie. Pulsa el icono de arriba para invitar con un código, o para escribir el que te " +
-                        "hayan dado.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                )
-                Button(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) { Text("Invitar") }
-            } else if (fix != null && list.isEmpty()) {
-                Text(
-                    if (ids != null && ids.isEmpty()) "Aquí no hay nadie más que tú." else "Nadie a la vista: aún no han compartido su ubicación (o están en modo fantasma).",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                    if (ui.friendsLoaded && allFriends.isEmpty()) {
+                        Text(
+                            "Aún no tienes a nadie. Pulsa el icono de arriba para invitar con un código, o para escribir el que te " +
+                                "hayan dado.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                        )
+                        Button(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) { Text("Invitar") }
+                    } else if (fix != null && list.isEmpty()) {
+                        Text(
+                            if (ids != null && ids.isEmpty()) "Aquí no hay nadie más que tú." else "Nadie a la vista: aún no han compartido su ubicación (o están en modo fantasma).",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } }
+                items(list.sortedBy { it.distance }, key = { it.friend.id }) { m -> MarkRow(m, heading?.degrees) { vm.openFind(m.friend.id) } }
+                item { Column {
+                    // -- In the filter but without a position (never shared, or in ghost mode)
+                    val missing = allFriends.filter { (ids == null || it.id in ids) && list.none { m -> m.friend.id == it.id } }
+                    if (missing.isNotEmpty() && list.isNotEmpty()) {
+                        Text(
+                            "Sin ubicación: " + missing.joinToString(", ") { it.name },
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                } }
             }
-            list.sortedBy { it.distance }.forEach { m -> MarkRow(m, heading?.degrees) { vm.openFind(m.friend.id) } }
-            // -- In the filter but without a position (never shared, or in ghost mode)
-            val missing = allFriends.filter { (ids == null || it.id in ids) && list.none { m -> m.friend.id == it.id } }
-            if (missing.isNotEmpty() && list.isNotEmpty()) {
-                Text(
-                    "Sin ubicación: " + missing.joinToString(", ") { it.name },
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.height(16.dp))
+        }
         }
     }
 
