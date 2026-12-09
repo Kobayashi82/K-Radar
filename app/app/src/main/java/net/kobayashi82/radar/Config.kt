@@ -7,7 +7,7 @@ object Config {
     // -- Updates: published by app/compilar.ps1 -Publicar
     const val UPDATE_INFO_URL = "$SERVER_URL/app/version.json"
     const val UPDATE_APK_URL = "$SERVER_URL/app/K-Radar.apk"
-    const val UPDATE_CHECK_EVERY_MS = 6L * 60 * 60 * 1000
+    const val UPDATE_CHECK_EVERY_MS = 15L * 60 * 1000
 
     /** While the app is open it reports at least this often (the server may ask for more: NEAR, CLOSE). */
     const val FOREGROUND_REPORT_MAX_S = 60

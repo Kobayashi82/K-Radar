@@ -207,8 +207,8 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
                             DropdownMenuItem(text = { Text("Tengo un código") }, onClick = { menu = false; accepting = true })
                         }
                     }
-                    IconButton(onClick = { vm.go(Screen.Alerts) }) { Icon(Icons.Filled.Notifications, contentDescription = "Avisos") }
                     IconButton(onClick = { vm.go(Screen.People) }) { Icon(Icons.Filled.Groups, contentDescription = "Personas y grupos") }
+                    IconButton(onClick = { vm.go(Screen.Alerts) }) { Icon(Icons.Filled.Notifications, contentDescription = "Avisos") }
                     IconButton(onClick = { vm.go(Screen.Settings) }) { Icon(Icons.Filled.Settings, contentDescription = "Ajustes") }
                 },
             )
