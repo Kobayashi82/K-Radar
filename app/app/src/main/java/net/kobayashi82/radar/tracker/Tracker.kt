@@ -77,6 +77,7 @@ object Tracker {
     private const val HEARTBEAT_MS = 30 * 60_000L
     private const val FALLBACK_INTERVAL_MS = 5 * 60_000L
     private const val BOOST_INTERVAL_S = 10
+    private const val MAX_PRECISE_ACCURACY_M = 100f
 
     fun init(context: Context) {
         if (::app.isInitialized) return
@@ -135,12 +136,13 @@ object Tracker {
      * Sends a position: [given] (from a geofence or periodic update), the system's last one ([useLast], heartbeat),
      * or a fresh one (GPS if the server asked or a boost is on).
      */
-    suspend fun report(reason: String, given: Location? = null, useLast: Boolean = false) = mutex.withLock {
+    suspend fun report(reason: String, given: Location? = null, useLast: Boolean = false, periodic: Boolean = false) = mutex.withLock {
         if (store.token == null) return@withLock
         if (store.ghost) {
             clearAll()
             return@withLock
         }
+        if (periodic && given != null && skipPeriodic(given)) return@withLock
         val precise = last?.highAccuracy == true || boosting()
         val fix = given ?: (if (useLast) locator.last() else null) ?: locator.current(precise)
         if (fix == null) {
@@ -171,6 +173,19 @@ object Tracker {
                 DiagLog.add("No se pudo enviar ($reason): ${e.message}")
             }
         }
+    }
+
+    /**
+     * A periodic fix not worth sending: Fused hands one over right away whenever the request changes (radar opened or
+     * closed, new mode), right after a report that already went; and with GPS on, a stray fix of hundreds of metres
+     * (indoors, under a roof) would only make the arrow jump, as long as a good one was sent not long ago.
+     */
+    private fun skipPeriodic(loc: Location): Boolean {
+        val intervalMs = updates?.second ?: return false
+        val sinceMs = System.currentTimeMillis() - (_status.value.sentAt ?: 0L)
+        if (sinceMs < intervalMs / 4) return true
+        val precise = updates?.first == Priority.PRIORITY_HIGH_ACCURACY
+        return precise && loc.accuracy > MAX_PRECISE_ACCURACY_M && sinceMs < 3 * intervalMs
     }
 
     /** From the app (on open, back from ghost…): a report now, in the background. */
@@ -279,7 +294,7 @@ object Tracker {
                 val f = store.fence ?: return
                 if (Geo.distanceM(f.lat, f.lon, loc.latitude, loc.longitude) <= f.radiusM) return
             }
-            scope.launch { report("periódica", given = loc) }
+            scope.launch { report("periódica", given = loc, periodic = true) }
         }
     }
 
