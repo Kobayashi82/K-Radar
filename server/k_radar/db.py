@@ -159,6 +159,10 @@ SCHEMA = [
     """
     ALTER TABLE groups ADD COLUMN vehicles INTEGER NOT NULL DEFAULT 0;
     """,
+    # -- version 8: the car's red, softer (like the people's colours); new trackers get it from config.CAR_COLOR
+    """
+    UPDATE trackers SET color = '#EF6F6C' WHERE color = '#E53935';
+    """,
 ]
 
 

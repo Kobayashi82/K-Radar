@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import net.kobayashi82.radar.Friend
@@ -48,15 +50,15 @@ import net.kobayashi82.radar.Friend
 /** The icons a tracker can have, with their names in the app. */
 val VEHICLE_ICONS = listOf("car" to "Coche", "van" to "Furgoneta", "moto" to "Moto")
 
-/** The colours a tracker can have (the first, the red of the car). */
+/** The colours a tracker can have (the first, the car's soft red): as soft as the people's. */
 val VEHICLE_COLORS = listOf(
-    "#E53935", "#FB8C00", "#FDD835", "#43A047", "#00ACC1", "#1E88E5", "#8E24AA", "#ECEFF1",
+    "#EF6F6C", "#FFB36B", "#FFD966", "#A5E075", "#4DD0C4", "#6EC8FF", "#C792EA", "#ECEFF1",
 )
 
 fun parseColor(hex: String): Color = try {
     Color(android.graphics.Color.parseColor(hex))
 } catch (_: IllegalArgumentException) {
-    Color(0xFFE53935)
+    Color(0xFFEF6F6C)
 }
 
 /**
@@ -203,12 +205,14 @@ fun TrackerDialog(
 
                 Text("Icono", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // -- Just the drawings, no names
                     VEHICLE_ICONS.forEach { (kind, label) ->
                         FilterChip(
                             selected = t.icon == kind, enabled = !busy, onClick = { onEdit(null, kind, null, null) },
-                            label = { Text(label) },
-                            leadingIcon = {
-                                Canvas(Modifier.size(18.dp)) { drawVehicle(kind, center, size.width, parseColor(t.color)) }
+                            label = {
+                                Canvas(Modifier.padding(vertical = 6.dp).size(width = 34.dp, height = 22.dp).semantics { contentDescription = label }) {
+                                    drawVehicle(kind, center, size.width, parseColor(t.color))
+                                }
                             },
                         )
                     }

@@ -244,8 +244,8 @@ def ensure(conn: sqlite3.Connection, source: str, owner_id: int, name: str) -> i
         conn.execute("INSERT INTO settings (user_id) VALUES (?)", (uid,))
         a, b = (uid, owner_id) if uid < owner_id else (owner_id, uid)
         conn.execute("INSERT OR IGNORE INTO pairs (user_a, user_b, created_at) VALUES (?, ?, ?)", (a, b, t))
-        conn.execute("INSERT INTO trackers (user_id, owner_id, source, created_at) VALUES (?, ?, ?, ?)",
-                     (uid, owner_id, source, t))
+        conn.execute("INSERT INTO trackers (user_id, owner_id, source, color, created_at) VALUES (?, ?, ?, ?, ?)",
+                     (uid, owner_id, source, config.CAR_COLOR, t))
     return uid
 
 

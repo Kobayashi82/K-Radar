@@ -188,7 +188,7 @@ def test_tracker_is_seen_only_by_its_owner(client, monkeypatch):
     friends = client.get("/friends", headers=auth(koba)).json()
     f = next(f for f in friends if f["id"] == car)
     assert f["name"] == "Scénic"
-    assert f["tracker"] == {"icon": "car", "color": "#E53935", "watch": True, "moving": False, "battery": 30,
+    assert f["tracker"] == {"icon": "car", "color": "#EF6F6C", "watch": True, "moving": False, "battery": 30,
                             "speed_kmh": 0.0, "lat": HOME[0], "lon": HOME[1]}
     assert f["last_seen"] == 1_000_000
     assert all(f["tracker"] is None for f in friends if f["id"] != car)

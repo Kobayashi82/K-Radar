@@ -100,6 +100,7 @@ TKSTAR_URL: str = _env("TKSTAR_URL", "http://www.mytkstar.net/getapp.aspx")  # a
 TKSTAR_POLL_S: int = _env("TKSTAR_POLL_S", 60)
 TKSTAR_POLL_FAST_S: int = _env("TKSTAR_POLL_FAST_S", 20)  # while finding out whether the owner is in the car
 CAR_NAME: str = _env("CAR_NAME", "Scénic")  # the first time; then the owner names it in the app
+CAR_COLOR: str = "#EF6F6C"  # a soft red
 VEHICLES_GROUP: str = "Vehículos"  # the group the owner's trackers are always in (they can rename it)
 CAR_GPS_ACC_M: float = 15.0  # what a fix is shown with (the API gives no accuracy)
 CAR_ROUGH_ACC_M: float = 1000.0  # cell towers
