@@ -248,6 +248,14 @@ se consigue la posición del otro:
 - La propia posición sí se refresca al abrir el radar (una lectura `BALANCED`, o
   `HIGH_ACCURACY` si hay algún amigo a menos de 1 km).
 - Los umbrales (50 km, 1 km) van en la config.
+- Si a alguien solo se le despertó (su última posición estaba lejos), la app vuelve a llamar a `/radar/open` a los
+  20 s (hasta 3 veces) y el servidor le pasa a `CLOSE` en cuanto su posición nueva cae a menos de 1 km, sin esperar
+  al minuto. El Bluetooth se enciende al empezar el modo radar, sin esperar al envío de la posición, y la búsqueda
+  no se reinicia más de 4 veces en 30 s (Android deja de dar resultados, sin avisar, a partir de la 5.ª).
+- La notificación distingue «Alguien te tiene en su radar» (push de otro) de «Tienes el radar abierto con alguien
+  cerca» (el propio radar).
+- Pantalla principal (app 0.9.0): «Radar» o «Lista», cada una a pantalla completa. En la lista se quita a alguien
+  del radar o se le vuelve a poner. Se recuerdan el filtro, la vista, el zoom y a quién se ha quitado.
 
 ---
 
@@ -344,8 +352,9 @@ primera vez que hace falta (tabla aparte, no en `pairs`).
 - Cualquiera crea un grupo y queda como su dueño. Nombre libre («Familia», «Trabajo»).
 - Por defecto cualquier miembro puede invitar; el dueño puede limitarlo a «solo el dueño», echar a alguien,
   cambiar el nombre o borrar el grupo. Cualquiera puede salir.
-- En la app: la lista sale por secciones, una por grupo, y «Otros» con las parejas sueltas. Alguien que está en dos
-  secciones sale en las dos.
+- En la app: la lista sale por secciones, una por grupo, y «Sin grupo» con quien no comparte ningún grupo contigo
+  (antes «Otros» eran todas las parejas directas, también las que estaban en un grupo: parecía otro «Todos»).
+  Alguien que está en dos grupos sale en los dos.
 
 **Invitaciones con un código de 5 dígitos** (sin QR).
 - «Invitar» pregunta a qué: «Solo conmigo», uno de mis grupos o «Nuevo grupo» (pide el nombre, lo crea y la

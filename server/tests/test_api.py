@@ -224,6 +224,11 @@ def test_push_config_and_radar_open(client, monkeypatch):
     main._radar_pushed.clear()
     loc(client, bea, 36.82, -4.42)  # ~11 km: one report
     assert client.post("/radar/open", headers=auth(ana), json={}).json() == {"boosted": [], "woken": [bea["user_id"]]}
+    # -- Still far: not woken again within the minute; but once their report puts them near, boosted at once
+    assert client.post("/radar/open", headers=auth(ana), json={}).json() == {"boosted": [], "woken": []}
+    loc(client, bea, 36.725, -4.42)
+    assert client.post("/radar/open", headers=auth(ana), json={}).json() == {"boosted": [bea["user_id"]], "woken": []}
+    assert client.post("/radar/open", headers=auth(ana), json={}).json() == {"boosted": [], "woken": []}
     main._radar_pushed.clear()
     loc(client, bea, 51.5, -0.12)  # London: nobody is woken
     assert client.post("/radar/open", headers=auth(ana), json={}).json() == {"boosted": [], "woken": []}

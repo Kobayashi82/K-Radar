@@ -240,9 +240,11 @@ class Api(private val token: () -> String?) {
     }
 
     /** The radar is open on these friends: the server wakes them as needed (K-Radar.md §5.4). */
-    suspend fun radarOpen(ids: Collection<Long>) {
+    /** True if someone was only woken (one report): worth asking again soon, they may turn out to be near. */
+    suspend fun radarOpen(ids: Collection<Long>): Boolean {
         val body = JSONObject().put("ids", JSONArray(ids.toList()))
-        call("POST", "/radar/open", body)
+        val r = call("POST", "/radar/open", body) as? JSONObject ?: return false
+        return (r.optJSONArray("woken")?.length() ?: 0) > 0
     }
 
     suspend fun radar(ids: Collection<Long>): List<FriendPosition> {

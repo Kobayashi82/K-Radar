@@ -39,10 +39,30 @@ class Store(context: Context) {
             runCatching { StoredFence(it[0].toDouble(), it[1].toDouble(), it[2].toDouble(), it[3].toLong()) }.getOrNull()
         }
 
-    /** «No mostrar más» on the setup hint of the main screen. */
+    /** «No mostrar más» on the setup hint of the main screen (also while something essential is missing). */
     var setupHintHidden: Boolean
         get() = prefs.getBoolean("setup_hint_hidden", false)
         set(value) = prefs.edit { putBoolean("setup_hint_hidden", value) }
+
+    /** The radar as it was left: who it shows («all», «group:3», «others», «person:7»). */
+    var radarFilter: String
+        get() = prefs.getString("radar_filter", "all") ?: "all"
+        set(value) = prefs.edit { putString("radar_filter", value) }
+
+    /** People taken off the radar by hand (they stay in the list). */
+    var radarHidden: Set<Long>
+        get() = prefs.getStringSet("radar_hidden", emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
+        set(value) = prefs.edit { putStringSet("radar_hidden", value.map { it.toString() }.toSet()) }
+
+    /** The radar's reach set by hand, in metres (0 = fitted to whoever is shown). */
+    var radarRange: Double
+        get() = prefs.getFloat("radar_range", 0f).toDouble()
+        set(value) = prefs.edit { putFloat("radar_range", value.toFloat()) }
+
+    /** «radar» or «list». */
+    var radarView: String
+        get() = prefs.getString("radar_view", "radar") ?: "radar"
+        set(value) = prefs.edit { putString("radar_view", value) }
 
     /** Xiaomi: the user says autostart is on (Android can't tell). */
     var autostartDone: Boolean

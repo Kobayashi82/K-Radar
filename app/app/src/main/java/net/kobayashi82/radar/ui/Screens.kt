@@ -300,7 +300,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                 }
             }
             val sections = ui.groups.map { g -> Triple("g${g.id}", g, sorted.filter { g.id in it.groups }) } +
-                listOf(Triple("others", null, sorted.filter { it.direct }))
+                listOf(Triple("others", null, sorted.filter { it.groups.isEmpty() }))
             sections.forEach { (key, g, people) ->
                 if (g == null && (people.isEmpty() || ui.groups.isEmpty())) return@forEach
                 val shown = people.filter(match)
@@ -308,7 +308,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                 val open = key !in folded || q.isNotEmpty()
                 item(key = key) {
                     PeopleHeader(
-                        title = g?.name ?: "Otros",
+                        title = g?.name ?: "Sin grupo",
                         subtitle = when {
                             g == null -> "Emparejados contigo, fuera de los grupos"
                             g.members.size == 1 -> "Solo tú" + if (g.pending.isNotEmpty()) " · ${g.pending.size} pendiente" + (if (g.pending.size > 1) "s" else "") else ""
@@ -518,15 +518,15 @@ private fun LocationBanner(onAllow: () -> Unit) {
 }
 
 /**
- * «Haz que funcione con la app cerrada»: always while something essential is missing (location all the time,
- * notifications); for the rest, until «No mostrar más» (it stays in Ajustes).
+ * «Haz que funcione con la app cerrada»: until «No mostrar más», also when something essential is missing (location
+ * all the time, notifications): whoever doesn't want those steps decides. Everything stays in Ajustes.
  */
 @Composable
 private fun SetupBanner(ui: UiState, onOpen: () -> Unit, onHide: () -> Unit) {
     val context = LocalContext.current
     val pending = remember(ui.locationAllowed, ui.tracker.running, ui.sentAt) { SetupSteps.pending(context) }
     val essential = remember(ui.locationAllowed, ui.tracker.running, ui.sentAt) { SetupSteps.essentialPending(context) }
-    if (pending == 0 || (essential == 0 && ui.setupHintHidden)) return
+    if (pending == 0 || ui.setupHintHidden) return
     Card(
         onClick = onOpen,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
@@ -541,9 +541,7 @@ private fun SetupBanner(ui: UiState, onOpen: () -> Unit, onHide: () -> Unit) {
                 )
             }
             TextButton(onClick = onOpen) { Text("Ver") }
-            if (essential == 0) {
-                IconButton(onClick = onHide) { Icon(Icons.Filled.Close, contentDescription = "No mostrar más") }
-            }
+            IconButton(onClick = onHide) { Icon(Icons.Filled.Close, contentDescription = "No mostrar más") }
         }
     }
 }

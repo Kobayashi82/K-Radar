@@ -153,6 +153,8 @@ object Ble {
     private var forgetter: Job? = null
 
     private fun stop() {
+        pendingScan?.cancel()
+        pendingScan = null
         cycle?.cancel()
         cycle = null
         forgetter?.cancel()
@@ -293,8 +295,35 @@ object Ble {
         if (first) DiagLog.add("Bluetooth: amigo $friend al alcance (${result.rssi} dBm)")
     }
 
-    @SuppressLint("MissingPermission")
+    /** When the last scans started: Android ignores a 6th start within 30 s, silently, for a while. */
+    private val scanStarts = ArrayDeque<Long>()
+    private var pendingScan: Job? = null
+
+    /**
+     * A new scan (new IDs, or faster/slower). Not more than 4 starts in 30 s: past that Android stops giving results
+     * without saying so (opening and closing the app a few times was enough), so the restart waits its turn.
+     */
     private fun restartScan() {
+        if (uuidToFriend.isEmpty()) return stopScan()
+        val now = System.currentTimeMillis()
+        while (scanStarts.isNotEmpty() && now - scanStarts.first() > 30_000) scanStarts.removeFirst()
+        pendingScan?.cancel()
+        pendingScan = null
+        if (scanStarts.size >= 4) {
+            val wait = scanStarts.first() + 30_500 - now
+            pendingScan = scope.launch {
+                delay(wait)
+                pendingScan = null
+                if (wanted) restartScan()
+            }
+            return
+        }
+        scanStarts.addLast(now)
+        startScanNow()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startScanNow() {
         stopScan()
         val scanner = adapter?.bluetoothLeScanner ?: return
         if (uuidToFriend.isEmpty()) return

@@ -18,10 +18,33 @@ import net.kobayashi82.radar.update.Updater
 /** Main is the radar (the home); People, the list of everyone by group. */
 enum class Screen { Main, People, Alerts, Settings, Setup, Diagnostics, Find }
 
-/** Who the radar shows: everyone, one group, the direct pairs («Otros») or one person. */
+/** Who the radar shows: everyone, one group, those in no group («Otros») or one person. */
 data class RadarFilter(val kind: Kind = Kind.All, val id: Long? = null) {
     enum class Kind { All, Group, Others, Person }
+
+    /** As kept in [Store.radarFilter]. */
+    fun encode(): String = when (kind) {
+        Kind.All -> "all"
+        Kind.Others -> "others"
+        Kind.Group -> "group:$id"
+        Kind.Person -> "person:$id"
+    }
+
+    companion object {
+        fun decode(s: String): RadarFilter {
+            val id = s.substringAfter(':', "").toLongOrNull()
+            return when {
+                s == "others" -> RadarFilter(Kind.Others)
+                s.startsWith("group:") && id != null -> RadarFilter(Kind.Group, id)
+                s.startsWith("person:") && id != null -> RadarFilter(Kind.Person, id)
+                else -> RadarFilter()
+            }
+        }
+    }
 }
+
+/** The home shows the radar or the list of those in the filter (where they are taken off the radar or put back). */
+enum class RadarView { Radar, List }
 
 /** This phone's last fix (also used by the radar, fresher than what the server has). */
 data class Fix(val lat: Double, val lon: Double, val accuracyM: Double, val at: Long)
@@ -52,6 +75,10 @@ data class UiState(
     val radarFilter: RadarFilter = RadarFilter(),
     val radarIds: Set<Long>? = null,
     val radarFriends: List<FriendPosition> = emptyList(),
+    /** Taken off the radar by hand (still in the list); the reach set by hand (null = fitted); radar or list. */
+    val radarHidden: Set<Long> = emptySet(),
+    val radarRange: Double? = null,
+    val radarView: RadarView = RadarView.Radar,
     val tracker: Tracker.Status = Tracker.Status(),
     /** Friends heard over Bluetooth now, and how Bluetooth is doing (phase 6). */
     val ble: Map<Long, Ble.Reading> = emptyMap(),
@@ -72,7 +99,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val locator = Locator(app)
     private var radarPolling: Job? = null
 
-    private val _ui = MutableStateFlow(UiState(registered = store.token != null, setupHintHidden = store.setupHintHidden))
+    private val _ui = MutableStateFlow(
+        UiState(
+            registered = store.token != null, setupHintHidden = store.setupHintHidden,
+            radarFilter = RadarFilter.decode(store.radarFilter), radarHidden = store.radarHidden,
+            radarRange = store.radarRange.takeIf { it > 0 },
+            radarView = if (store.radarView == "list") RadarView.List else RadarView.Radar,
+        ),
+    )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
     init {
@@ -121,8 +155,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val rules = api.alertRules()
         val requests = api.groupRequests()
         _ui.update {
+            // -- A remembered group or person that is gone: back to everyone
+            val f = it.radarFilter
+            val gone = (f.kind == RadarFilter.Kind.Group && groups.none { g -> g.id == f.id }) ||
+                (f.kind == RadarFilter.Kind.Person && friends.none { p -> p.id == f.id })
+            val filter = if (gone) RadarFilter().also { store.radarFilter = it.encode() } else f
             it.copy(friends = friends, friendsLoaded = true, settings = settings, groups = groups, rules = rules,
-                requests = requests, radarIds = idsFor(it.radarFilter, friends))
+                requests = requests, radarFilter = filter, radarIds = idsFor(filter, friends))
         }
         if (store.ghost != settings.ghost) {
             store.ghost = settings.ghost
@@ -232,6 +271,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun hideSetupHint() {
         store.setupHintHidden = true
         _ui.update { it.copy(setupHintHidden = true) }
+        say("Lo tienes en Ajustes, en «Con la app cerrada»")
     }
 
     // ── position: the foreground service sends it (tracker/Tracker.kt); this only shows it ──
@@ -305,15 +345,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun idsFor(f: RadarFilter, friends: List<Friend>): Set<Long>? = when (f.kind) {
         RadarFilter.Kind.All -> null
         RadarFilter.Kind.Group -> friends.filter { f.id in it.groups }.map { it.id }.toSet()
-        RadarFilter.Kind.Others -> friends.filter { it.direct }.map { it.id }.toSet()
+        RadarFilter.Kind.Others -> friends.filter { it.groups.isEmpty() }.map { it.id }.toSet()
         RadarFilter.Kind.Person -> setOfNotNull(f.id)
     }
 
     /** Who the radar shows; from the list, one person ([RadarFilter.Kind.Person]) opens the radar on them. */
     fun setRadarFilter(f: RadarFilter) {
+        store.radarFilter = f.encode()
         _ui.update { it.copy(radarFilter = f, radarIds = idsFor(f, it.friends)) }
         if (_ui.value.screen != Screen.Main) go(Screen.Main)
         viewModelScope.launch { pollRadarOnce() }
+    }
+
+    /** Off the radar ([hidden]) or back on it; the list still shows them. */
+    fun setOnRadar(id: Long, on: Boolean) {
+        val hidden = if (on) _ui.value.radarHidden - id else _ui.value.radarHidden + id
+        store.radarHidden = hidden
+        _ui.update { it.copy(radarHidden = hidden) }
+    }
+
+    fun showAllOnRadar(ids: Collection<Long>) {
+        val hidden = _ui.value.radarHidden - ids.toSet()
+        store.radarHidden = hidden
+        _ui.update { it.copy(radarHidden = hidden) }
+    }
+
+    /** The reach set by hand, or null to fit whoever is shown. */
+    fun setRadarRange(m: Double?) {
+        store.radarRange = m ?: 0.0
+        _ui.update { it.copy(radarRange = m) }
+    }
+
+    fun setRadarView(v: RadarView) {
+        store.radarView = if (v == RadarView.List) "list" else "radar"
+        _ui.update { it.copy(radarView = v) }
     }
 
     fun startRadar() {
@@ -323,13 +388,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (radarPolling?.isActive == true) return
         radarPolling = viewModelScope.launch {
             var openSent = 0L
+            var openEvery = 60_000L
+            var retries = 0
             while (true) {
                 val now = System.currentTimeMillis()
-                // -- Every minute: the server wakes the friends as needed (§5.4); within 1 km, we go CLOSE too
-                if (now - openSent >= 60_000) {
+                // -- Every minute: the server wakes the friends as needed (§5.4); within 1 km, we go CLOSE too. If
+                // -- someone was only woken (their last position was far), ask again soon: once they report from
+                // -- nearby they go CLOSE and their Bluetooth turns on without waiting a whole minute.
+                if (now - openSent >= openEvery) {
                     openSent = now
                     val ids = _ui.value.radarIds
-                    if (ids == null || ids.isNotEmpty()) try { api.radarOpen(ids ?: emptySet()) } catch (_: ApiException) {}
+                    if (ids == null || ids.isNotEmpty()) try {
+                        if (api.radarOpen(ids ?: emptySet())) retries = 3
+                    } catch (_: ApiException) {}
+                    openEvery = if (retries-- > 0) 20_000L else 60_000L
                 }
                 pollRadarOnce()
                 val fix = _ui.value.myFix

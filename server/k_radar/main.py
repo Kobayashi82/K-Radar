@@ -656,8 +656,9 @@ class RadarOpenOut(BaseModel):
     woken: list[int] = []  # friends asked for one report (NEAR_M – RADAR_FAR_M)
 
 
-# -- (viewer, friend) -> last push for the radar (unix s): nobody can keep another phone busy
-_radar_pushed: dict[tuple[int, int], int] = {}
+# -- (viewer, friend) -> last push for the radar (unix s, boosted?): nobody can keep another phone busy. A friend who
+# -- was only woken may be boosted before the wait is over, once their fresh position puts them within NEAR_M.
+_radar_pushed: dict[tuple[int, int], tuple[int, bool]] = {}
 
 
 @app.post("/radar/open")
@@ -687,16 +688,17 @@ def radar_open(body: RadarOpenIn, user: User, conn: Conn) -> RadarOpenOut:
     for r in rows:
         if wanted and r["id"] not in wanted:
             continue
-        if t - _radar_pushed.get((user, r["id"]), 0) < config.RADAR_WAKE_EVERY_S:
-            continue
         d = geo.distance_m(me["lat"], me["lon"], r["lat"], r["lon"])
+        last, was_boosted = _radar_pushed.get((user, r["id"]), (0, False))
+        if t - last < config.RADAR_WAKE_EVERY_S and (was_boosted or d >= config.NEAR_M):
+            continue
         if d < config.NEAR_M:
             out.boosted.append(r["id"])
         elif d < config.RADAR_FAR_M:
             out.woken.append(r["id"])
         else:
             continue
-        _radar_pushed[(user, r["id"])] = t
+        _radar_pushed[(user, r["id"])] = (t, d < config.NEAR_M)
     push.radar(out.boosted, t + config.RADAR_BOOST_S)
     push.wake(out.woken)
     return out

@@ -54,6 +54,8 @@ object Tracker {
         val problem: String? = null,
         val pushConnected: Boolean = false,
         val boostUntil: Long = 0,
+        /** Until when someone else has their radar open on us (a push); the rest of [boostUntil] is our own radar. */
+        val othersUntil: Long = 0,
         /** Geofences need «allow all the time»; without it FENCE falls back to fixes every few minutes. */
         val fallback: Boolean = false,
     )
@@ -243,7 +245,8 @@ object Tracker {
         val s = _status.value
         return when {
             store.ghost -> "Modo fantasma: no compartes tu ubicación"
-            boosting() -> "Alguien tiene el radar abierto: posición cada 10 s"
+            boosting() && System.currentTimeMillis() < s.othersUntil -> "Alguien te tiene en su radar: posición cada 10 s"
+            boosting() -> "Tienes el radar abierto con alguien cerca: posición cada 10 s"
             s.mode == "FENCE" -> "Lejos de todos: en reposo hasta salir de tu zona (${formatM(s.fenceRadiusM ?: 0.0)})"
             s.mode == "NEAR" -> "Hay alguien a pocos km: posición cada ${s.intervalS ?: 60} s"
             s.mode == "CLOSE" -> "Hay alguien muy cerca: posición cada ${s.intervalS ?: 10} s"
@@ -254,15 +257,27 @@ object Tracker {
     /** CLOSE until [untilMs]: someone has the radar open on us (push) or our own radar has someone near. */
     fun boost(untilMs: Long, reason: String) {
         val wasBoosting = boosting()
+        if (reason == "push" && untilMs > _status.value.othersUntil) {
+            _status.update { it.copy(othersUntil = untilMs) }
+            Notifications.updateService(app, serviceText())
+        }
         if (untilMs <= _status.value.boostUntil) return
         _status.update { it.copy(boostUntil = untilMs) }
-        if (!wasBoosting) DiagLog.add("Modo radar ($reason) durante ${(untilMs - System.currentTimeMillis()) / 60_000 + 1} min")
+        if (!wasBoosting) {
+            DiagLog.add("Modo radar ($reason) durante ${(untilMs - System.currentTimeMillis()) / 60_000 + 1} min")
+            // -- Bluetooth at once, without waiting for the report (it may take a while to get a fix, or fail)
+            if (!store.ghost) {
+                Ble.init(app, scope)
+                Ble.setActive(true, api)
+            }
+        }
         boostEnd?.cancel()
         boostEnd = scope.launch {
             if (!wasBoosting) report("radar abierto")
             delay(untilMs - System.currentTimeMillis())
             // -- Over: back to what the server said
-            last?.let { apply(it) }
+            val l = last
+            if (l != null) apply(l) else Ble.setActive(false, api)
         }
     }
 

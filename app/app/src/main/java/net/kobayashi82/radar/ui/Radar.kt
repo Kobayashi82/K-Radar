@@ -65,6 +65,12 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import net.kobayashi82.radar.RadarView
 import kotlinx.coroutines.delay
 import net.kobayashi82.radar.AppViewModel
 import net.kobayashi82.radar.Compass
@@ -160,8 +166,9 @@ private fun marks(me: Fix, friends: List<FriendPosition>, colorOf: (Long) -> Col
 }
 
 /**
- * The home: the radar, with who it shows (everyone, a group, «Otros», one person) and, below, the list of those on it
- * by distance. Inviting and entering a code from the icon at the top; the people and groups in their own screen.
+ * The home: who it shows (everyone, a group, those in no group, one person), as a radar or as a list by distance
+ * (where people are taken off the radar or put back). All of it is remembered. Inviting and entering a code from the
+ * icon at the top; the people and groups in their own screen.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -189,8 +196,11 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
     val allFriends = ui.friends
     val colorOf = { id: Long -> FRIEND_COLORS[(allFriends.indexOfFirst { it.id == id }.coerceAtLeast(0)) % FRIEND_COLORS.size] }
     val ids = ui.radarIds
-    val shown = if (ids == null) ui.radarFriends else ui.radarFriends.filter { it.id in ids }
-    val list = if (fix == null) emptyList() else marks(fix, shown, colorOf, nowS, ui.ble)
+    val inFilter = if (ids == null) ui.radarFriends else ui.radarFriends.filter { it.id in ids }
+    // -- Everyone in the filter with a position (the list), and those of them not taken off the radar (the dial)
+    val all = if (fix == null) emptyList() else marks(fix, inFilter, colorOf, nowS, ui.ble).sortedBy { it.distance }
+    val list = all.filter { it.friend.id !in ui.radarHidden }
+    val hiddenHere = all.filter { it.friend.id in ui.radarHidden }.map { it.friend.id }
     val filter = ui.radarFilter
 
     Scaffold(
@@ -214,14 +224,14 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
             )
         },
     ) { padding ->
-        // -- The radar stays put; only the list below it scrolls (however many people there are)
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding).navigationBarsPadding()) {
-        val dialSize = min(maxWidth.value, maxHeight.value * 0.5f).dp
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            Modifier.fillMaxSize().padding(padding).navigationBarsPadding().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             HomeBanners(vm, ui, update, onInstallUpdate, onAllowLocation)
 
-            // -- Who is on the radar: by group (scales to many people), or the one picked in the list
-            val others = allFriends.any { it.direct } && ui.groups.isNotEmpty()
+            // -- Who is on the radar: by group (scales to many people), those in no group, or the one picked
+            val others = allFriends.any { it.groups.isEmpty() } && ui.groups.isNotEmpty()
             if (ui.groups.isNotEmpty() || filter.kind == RadarFilter.Kind.Person) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(filter.kind == RadarFilter.Kind.All, { vm.setRadarFilter(RadarFilter()) }, { Text("Todos") })
@@ -240,77 +250,95 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
                         )
                     }
                     if (others) {
-                        FilterChip(filter.kind == RadarFilter.Kind.Others, { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Others)) }, { Text("Otros") })
+                        FilterChip(filter.kind == RadarFilter.Kind.Others, { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Others)) }, { Text("Sin grupo") })
                     }
                 }
             }
 
-            HeadingReadout(heading?.degrees)
-            // -- null = fitted to whoever is shown (follows them as they move); a number once zoomed by hand
-            var manualRange by rememberSaveable { mutableStateOf<Double?>(null) }
-            val range = manualRange ?: fitRange(list)
-            RadarDial(
-                list, heading?.degrees, Scale(range),
-                onZoom = { factor -> manualRange = (range / factor).coerceIn(RANGE_MIN_M, RANGE_MAX_M) },
-                modifier = Modifier.size(dialSize).align(Alignment.CenterHorizontally),
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { manualRange = (range * 2).coerceAtMost(RANGE_MAX_M) }) { Text("−", fontSize = 22.sp) }
-                Text(
-                    "Hasta ${formatDistance(range)}", style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp),
-                )
-                TextButton(onClick = { manualRange = (range / 2).coerceAtLeast(RANGE_MIN_M) }) { Text("+", fontSize = 22.sp) }
-                TextButton(enabled = manualRange != null, onClick = { manualRange = null }) { Text("Ajustar") }
+            // -- Radar or list: each with the whole screen
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    ui.radarView == RadarView.Radar, { vm.setRadarView(RadarView.Radar) },
+                    SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Radar") }
+                SegmentedButton(
+                    ui.radarView == RadarView.List, { vm.setRadarView(RadarView.List) },
+                    SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text(if (all.isEmpty()) "Lista" else "Lista (${all.size})") }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                item { Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                    if (list.size == 1) BigReadout(list[0], heading?.degrees) { vm.openFind(list[0].friend.id) }
 
-                    val someoneNear = list.any { it.distance < 300 }
-                    val notice = when {
-                        fix == null -> "Buscando tu ubicación…"
-                        someoneNear && ui.bleState.problem != null && ui.ble.isEmpty() ->
-                            "Para afinar en los últimos metros: ${ui.bleState.problem.lowercase()}"
-                        !compass.available -> "Este móvil no tiene brújula: el norte está arriba"
-                        heading?.unreliable == true -> "Calibra la brújula: mueve el móvil dibujando un ocho"
-                        else -> "Sostén el móvil plano, con la parte de arriba hacia delante"
+            if (ui.radarView == RadarView.Radar) {
+                HeadingReadout(heading?.degrees)
+                // -- null = fitted to whoever is shown (follows them as they move); a number once zoomed by hand
+                val manualRange = ui.radarRange
+                val range = manualRange ?: fitRange(list)
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    RadarDial(
+                        list, heading?.degrees, Scale(range),
+                        onZoom = { factor -> vm.setRadarRange((range / factor).coerceIn(RANGE_MIN_M, RANGE_MAX_M)) },
+                        modifier = Modifier.size(min(maxWidth.value, maxHeight.value).dp),
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { vm.setRadarRange((range * 2).coerceAtMost(RANGE_MAX_M)) }) { Text("−", fontSize = 22.sp) }
+                    Text(
+                        "Hasta ${formatDistance(range)}", style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                    TextButton(onClick = { vm.setRadarRange((range / 2).coerceAtLeast(RANGE_MIN_M)) }) { Text("+", fontSize = 22.sp) }
+                    TextButton(enabled = manualRange != null, onClick = { vm.setRadarRange(null) }) { Text("Ajustar") }
+                }
+                if (list.size == 1) BigReadout(list[0], heading?.degrees) { vm.openFind(list[0].friend.id) }
+                else list.firstOrNull { it.ble != null }?.let { near ->
+                    // -- Several on the radar: «Buscar» for whoever is heard over Bluetooth, without going to the list
+                    TextButton(onClick = { vm.openFind(near.friend.id) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        Text("Buscar a ${near.friend.name} (Bluetooth)")
                     }
-                    Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                    if (ui.friendsLoaded && allFriends.isEmpty()) {
-                        Text(
-                            "Aún no tienes a nadie. Pulsa el icono de arriba para invitar con un código, o para escribir el que te " +
-                                "hayan dado.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                        )
-                        Button(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) { Text("Invitar") }
-                    } else if (fix != null && list.isEmpty()) {
-                        Text(
-                            if (ids != null && ids.isEmpty()) "Aquí no hay nadie más que tú." else "Nadie a la vista: aún no han compartido su ubicación (o están en modo fantasma).",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                }
+                val empty = emptyNotice(ui, fix != null, all, ids)
+                when {
+                    empty != null -> EmptyNotice(empty, ui) { choosing = true }
+                    else -> {
+                        val notice = radarNotice(ui, list, compass.available, heading?.unreliable == true)
+                        val off = if (hiddenHere.isEmpty()) "" else " · ${hiddenHere.size} quitado" + (if (hiddenHere.size > 1) "s" else "") + " (en la lista)"
+                        Text(notice + off, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                } }
-                items(list.sortedBy { it.distance }, key = { it.friend.id }) { m -> MarkRow(m, heading?.degrees) { vm.openFind(m.friend.id) } }
-                item { Column {
-                    // -- In the filter but without a position (never shared, or in ghost mode)
-                    val missing = allFriends.filter { (ids == null || it.id in ids) && list.none { m -> m.friend.id == it.id } }
-                    if (missing.isNotEmpty() && list.isNotEmpty()) {
-                        Text(
-                            "Sin ubicación: " + missing.joinToString(", ") { it.name },
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                }
+                Spacer(Modifier.height(4.dp))
+            } else {
+                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                    item {
+                        val empty = emptyNotice(ui, fix != null, all, ids)
+                        if (empty != null) EmptyNotice(empty, ui) { choosing = true }
+                        else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "En el radar: ${list.size} de ${all.size} · toca para quitar o poner",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (hiddenHere.isNotEmpty()) TextButton(onClick = { vm.showAllOnRadar(hiddenHere) }) { Text("Todos") }
+                        }
                     }
-                    Spacer(Modifier.height(16.dp))
-                } }
+                    items(all, key = { it.friend.id }) { m ->
+                        val on = m.friend.id !in ui.radarHidden
+                        MarkRow(m, heading?.degrees, on, onToggle = { vm.setOnRadar(m.friend.id, !on) }) { vm.openFind(m.friend.id) }
+                    }
+                    item { Column {
+                        // -- In the filter but without a position (never shared, or in ghost mode)
+                        val missing = allFriends.filter { (ids == null || it.id in ids) && all.none { m -> m.friend.id == it.id } }
+                        if (missing.isNotEmpty() && all.isNotEmpty()) {
+                            Text(
+                                "Sin ubicación: " + missing.joinToString(", ") { it.name },
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(16.dp))
+                    } }
+                }
             }
-        }
         }
     }
-
     if (choosing) {
         InviteChooser(ui.groups, vm.myId, ui.busy, onPick = { groupId, newGroup ->
             choosing = false
@@ -375,13 +403,57 @@ private fun BigReadout(m: Mark, heading: Float?, onFind: () -> Unit) {
     }
 }
 
+private const val NO_FRIENDS = "-"
+
+/** What to say instead of the radar or the list when there is nobody to show (null: there is someone). */
+private fun emptyNotice(ui: UiState, hasFix: Boolean, all: List<Mark>, ids: Set<Long>?): String? = when {
+    ui.friendsLoaded && ui.friends.isEmpty() -> NO_FRIENDS
+    !hasFix -> "Buscando tu ubicación…"
+    all.isEmpty() -> if (ids != null && ids.isEmpty()) "Aquí no hay nadie más que tú." else
+        "Nadie a la vista: aún no han compartido su ubicación (o están en modo fantasma)."
+    else -> null
+}
+
 @Composable
-private fun MarkRow(m: Mark, heading: Float?, onFind: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(12.dp).background(m.color.copy(alpha = if (m.stale) 0.4f else 1f), CircleShape))
+private fun EmptyNotice(text: String, ui: UiState, onInvite: () -> Unit) {
+    if (text != NO_FRIENDS) {
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text(
+            "Aún no tienes a nadie. Pulsa el icono de arriba para invitar con un código, o para escribir el que te hayan dado.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onInvite, enabled = !ui.busy, modifier = Modifier.fillMaxWidth()) { Text("Invitar") }
+    }
+}
+
+/** One line under the radar: how to hold the phone, or what is missing. */
+private fun radarNotice(ui: UiState, list: List<Mark>, hasCompass: Boolean, unreliable: Boolean): String = when {
+    list.isEmpty() -> "Has quitado a todos del radar: ponlos desde la lista"
+    list.any { it.distance < 300 } && ui.bleState.problem != null && ui.ble.isEmpty() ->
+        "Para afinar en los últimos metros: ${ui.bleState.problem.lowercase()}"
+    !hasCompass -> "Este móvil no tiene brújula: el norte está arriba"
+    unreliable -> "Calibra la brújula: mueve el móvil dibujando un ocho"
+    else -> "Sostén el móvil plano, con la parte de arriba hacia delante"
+}
+
+/** A row of the list: tapping it takes them off the radar or puts them back ([onRadar]). */
+@Composable
+private fun MarkRow(m: Mark, heading: Float?, onRadar: Boolean, onToggle: () -> Unit, onFind: () -> Unit) {
+    val dim = if (onRadar) 1f else 0.45f
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = onRadar, onCheckedChange = { onToggle() })
+        Box(Modifier.size(12.dp).background(m.color.copy(alpha = (if (m.stale) 0.4f else 1f) * dim), CircleShape))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(m.friend.name, style = MaterialTheme.typography.titleMedium)
+            Text(m.friend.name, style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = dim))
             val where = when {
                 m.byBluetooth -> "Bluetooth: ${m.ble!!.label.lowercase()} (unos ${m.ble.metres.toInt()} m)"
                 m.directionUnknown -> "Muy cerca: el GPS no da la dirección (±${(m.friend.accuracyM).toInt()} m)"
@@ -394,7 +466,7 @@ private fun MarkRow(m: Mark, heading: Float?, onFind: () -> Unit) {
             TextButton(onClick = onFind) { Text("Buscar") }
         }
         Column(horizontalAlignment = Alignment.End) {
-            Text(formatDistance(m.distance), style = MaterialTheme.typography.titleMedium, color = m.color)
+            Text(formatDistance(m.distance), style = MaterialTheme.typography.titleMedium, color = m.color.copy(alpha = dim))
             Text(
                 formatAgo(m.friend.ts), style = MaterialTheme.typography.labelSmall,
                 color = if (m.stale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
