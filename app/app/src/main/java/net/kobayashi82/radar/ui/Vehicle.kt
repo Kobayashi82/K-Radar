@@ -216,21 +216,37 @@ fun TrackerDialog(
                 Spacer(Modifier.height(10.dp))
 
                 Text("Color", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    VEHICLE_COLORS.forEach { hex ->
-                        val chosen = hex.equals(t.color, ignoreCase = true)
-                        Box(
-                            Modifier.size(26.dp)
-                                .background(parseColor(hex), CircleShape)
-                                .border(if (chosen) 3.dp else 1.dp,
-                                    if (chosen) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
-                                    CircleShape)
-                                .clickable(enabled = !busy && !chosen) { onEdit(null, null, hex, null) },
-                        )
-                    }
-                }
+                ColorPicker(VEHICLE_COLORS, parseColor(t.color), enabled = !busy) { onEdit(null, null, it, null) }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } },
     )
+}
+
+/** People's colours: each person keeps one, from their id, unless I choose another in their sheet. */
+val PERSON_COLORS = listOf("#FFCF4A", "#6EC8FF", "#FF8A80", "#C792EA", "#A5E075", "#FFB36B", "#4DD0C4", "#F48FB1")
+
+/** Someone's colour everywhere (radar, list, chips): a tracker's own, the one I chose, or the fixed one of their id. */
+fun colorFor(id: Long, ui: net.kobayashi82.radar.UiState): Color {
+    ui.friends.firstOrNull { it.id == id }?.tracker?.let { return parseColor(it.color) }
+    ui.friendColors[id]?.let { return parseColor(it) }
+    return parseColor(PERSON_COLORS[(id % PERSON_COLORS.size).toInt()])
+}
+
+/** A row of colour dots: tap one to pick it. */
+@Composable
+fun ColorPicker(colors: List<String>, chosen: Color, enabled: Boolean = true, onPick: (String) -> Unit) {
+    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        colors.forEach { hex ->
+            val c = parseColor(hex)
+            val on = c == chosen
+            Box(
+                Modifier.size(26.dp)
+                    .background(c, CircleShape)
+                    .border(if (on) 3.dp else 1.dp,
+                        if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                    .clickable(enabled = enabled && !on) { onPick(hex) },
+            )
+        }
+    }
 }

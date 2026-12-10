@@ -64,6 +64,14 @@ class Store(context: Context) {
         get() = prefs.getStringSet("people_open", emptySet())?.toSet() ?: emptySet()
         set(value) = prefs.edit { putStringSet("people_open", value) }
 
+    /** Colours chosen by hand for people (friend id → #RRGGBB); the rest get a fixed one from their id. */
+    var friendColors: Map<Long, String>
+        get() = prefs.getStringSet("friend_colors", emptySet())?.mapNotNull { e ->
+            val (id, hex) = e.split("=", limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null
+            id.toLongOrNull()?.let { it to hex }
+        }?.toMap() ?: emptyMap()
+        set(value) = prefs.edit { putStringSet("friend_colors", value.map { (id, hex) -> "$id=$hex" }.toSet()) }
+
     /** «radar» or «list». */
     var radarView: String
         get() = prefs.getString("radar_view", "radar") ?: "radar"

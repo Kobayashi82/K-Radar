@@ -66,6 +66,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -336,7 +337,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                 }
                 if (open) {
                     items(shown, key = { "$key-${it.id}" }) { f ->
-                        PersonRow(f, onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
+                        PersonRow(f, colorFor(f.id, ui), onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
                     }
                     if (g != null && canInvite(g, vm.myId) && q.isEmpty()) {
                         item(key = "$key-add") {
@@ -352,7 +353,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
             // -- No groups yet: just everyone
             if (ui.groups.isEmpty()) {
                 items(people.filter(match), key = { "all-${it.id}" }) { f ->
-                    PersonRow(f, onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
+                    PersonRow(f, colorFor(f.id, ui), onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
                 }
             }
         }
@@ -402,7 +403,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
             onClose = { friendSheet = null },
         )
         else FriendDialog(
-            f, ui.groups, ui.rules,
+            f, ui.groups, ui.rules, colorFor(f.id, ui), onColor = { vm.setFriendColor(f.id, it) },
             onAddRule = { newRule = RuleTarget(friendId = f.id) },
             onDeleteRule = { vm.deleteRule(it) },
             onUnpair = { friendSheet = null; vm.unpair(f) },
@@ -457,7 +458,7 @@ private fun PeopleHeader(title: String, subtitle: String, open: Boolean, onToggl
 
 /** One person, compact: initial, name (and a small bell if they have alerts about me), distance and how fresh. */
 @Composable
-private fun PersonRow(f: Friend, onClick: () -> Unit, onMore: () -> Unit) {
+private fun PersonRow(f: Friend, color: Color, onClick: () -> Unit, onMore: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -466,10 +467,10 @@ private fun PersonRow(f: Friend, onClick: () -> Unit, onMore: () -> Unit) {
         if (t != null) {
             VehicleBadge(t.icon, parseColor(t.color))
         } else Box(
-            Modifier.size(34.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+            Modifier.size(34.dp).background(color, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Text(f.name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
+            Text(f.name.take(1).uppercase(), color = Color.Black.copy(alpha = 0.8f), fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

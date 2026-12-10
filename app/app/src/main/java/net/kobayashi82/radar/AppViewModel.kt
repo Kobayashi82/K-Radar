@@ -77,6 +77,8 @@ data class UiState(
     val radarFriends: List<FriendPosition> = emptyList(),
     /** Taken off the radar by hand (still in the list); the reach set by hand (null = fitted); radar or list. */
     val radarHidden: Set<Long> = emptySet(),
+    /** Colours I chose for people (friend id → #RRGGBB). */
+    val friendColors: Map<Long, String> = emptyMap(),
     val radarRange: Double? = null,
     val radarView: RadarView = RadarView.Radar,
     /** Sections of Personas that are open (the rest folded), remembered. */
@@ -105,6 +107,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         UiState(
             registered = store.token != null, setupHintHidden = store.setupHintHidden,
             radarFilter = RadarFilter.decode(store.radarFilter), radarHidden = store.radarHidden,
+            friendColors = store.friendColors,
             radarRange = store.radarRange.takeIf { it > 0 },
             radarView = if (store.radarView == "list") RadarView.List else RadarView.Radar,
             peopleOpen = store.peopleOpen,
@@ -213,6 +216,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         api.editTracker(friend.id, name, icon, color, watch)
         if (watch != null) say(if (watch) "Te avisaré si ${friend.name} se mueve sin ti" else "Vigilancia de ${friend.name} apagada")
         loadAll()
+    }
+
+    /** A person's colour on this phone (null: back to their fixed one). */
+    fun setFriendColor(id: Long, hex: String?) {
+        val colors = if (hex == null) _ui.value.friendColors - id else _ui.value.friendColors + (id to hex)
+        store.friendColors = colors
+        _ui.update { it.copy(friendColors = colors) }
     }
 
     // ── groups ──────────────────────────────────────────────────────

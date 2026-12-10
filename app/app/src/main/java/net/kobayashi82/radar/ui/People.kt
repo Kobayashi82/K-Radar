@@ -219,7 +219,8 @@ fun DeleteRuleButton(what: String, enabled: Boolean = true, onDelete: () -> Unit
 /** A friend's sheet: where you share them from, your alerts about them, theirs about you (discreetly), «Quitar». */
 @Composable
 fun FriendDialog(
-    f: Friend, groups: List<Group>, rules: List<AlertRule>,
+    f: Friend, groups: List<Group>, rules: List<AlertRule>, color: androidx.compose.ui.graphics.Color,
+    onColor: (String) -> Unit,
     onAddRule: () -> Unit, onDeleteRule: (AlertRule) -> Unit, onUnpair: () -> Unit, onClose: () -> Unit,
 ) {
     var confirming by remember { mutableStateOf(false) }
@@ -261,6 +262,13 @@ fun FriendDialog(
                     )
                 }
                 TextButton(onClick = onAddRule) { Text("Añadir aviso") }
+                Spacer(Modifier.height(6.dp))
+                Text("Su color", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    "En el radar y en las listas de este móvil",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ColorPicker(PERSON_COLORS, color, onPick = onColor)
                 if (f.watching.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

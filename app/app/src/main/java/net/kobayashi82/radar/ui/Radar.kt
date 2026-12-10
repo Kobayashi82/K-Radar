@@ -114,9 +114,6 @@ import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.sin
 
-private val FRIEND_COLORS = listOf(
-    Color(0xFFFFCF4A), Color(0xFF6EC8FF), Color(0xFFFF8A80), Color(0xFFC792EA), Color(0xFFA5E075), Color(0xFFFFB36B),
-)
 
 /** How far the radar reaches (its edge): zoom with two fingers or the buttons; «Ajustar» fits everyone shown. */
 private const val RANGE_MIN_M = 50.0
@@ -200,10 +197,7 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
 
     val allFriends = ui.friends
     val vehicles = allFriends.mapNotNull { f -> f.tracker?.let { f.id to it } }.toMap()
-    val colorOf = { id: Long ->
-        vehicles[id]?.let { parseColor(it.color) }
-            ?: FRIEND_COLORS[(allFriends.indexOfFirst { it.id == id }.coerceAtLeast(0)) % FRIEND_COLORS.size]
-    }
+    val colorOf = { id: Long -> colorFor(id, ui) }
     val ids = ui.radarIds
     val inFilter = if (ids == null) ui.radarFriends else ui.radarFriends.filter { it.id in ids }
     // -- Everyone in the filter with a position (the list), and those of them not taken off the radar (the dial)
