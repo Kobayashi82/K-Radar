@@ -90,3 +90,28 @@ MAX_ACCURACY_M: float = 50_000.0
 
 # -- Names
 NAME_MAX: int = 40
+
+# -- GPS trackers (K-Radar.md, «Fase 8»): a TK-Star GPS read from its maker's servers, shown to its owner as a person.
+# -- Without user, password and owner (a user id) nothing is read.
+TKSTAR_USER: str = _env("TKSTAR_USER", "")
+TKSTAR_PASS: str = _env("TKSTAR_PASS", "")
+TKSTAR_OWNER: int = _env("TKSTAR_OWNER", 0)
+TKSTAR_URL: str = _env("TKSTAR_URL", "http://www.mytkstar.net/getapp.aspx")  # answers with the API's address
+TKSTAR_POLL_S: int = _env("TKSTAR_POLL_S", 60)
+TKSTAR_POLL_FAST_S: int = _env("TKSTAR_POLL_FAST_S", 20)  # while finding out whether the owner is in the car
+CAR_NAME: str = _env("CAR_NAME", "Scénic")  # the first time; then the owner names it in the app
+CAR_GPS_ACC_M: float = 15.0  # what a fix is shown with (the API gives no accuracy)
+CAR_ROUGH_ACC_M: float = 1000.0  # cell towers
+# -- The watch: the car moves (a GPS fix beyond CAR_MOVE_M from where it stood) and its owner is not in it
+CAR_MOVE_M: float = _env("CAR_MOVE_M", 200.0)
+CAR_STOP_S: int = _env("CAR_STOP_S", 900)  # no further than CAR_MOVE_M for this long: parked again
+CAR_WITH_M: float = _env("CAR_WITH_M", 300.0)  # owner this close (plus accuracy and the fix's lag): with it
+CAR_SPEED_FLOOR_MS: float = _env("CAR_SPEED_FLOOR_MS", 10.0)  # the fix's speed may be 0 while it is moving
+CAR_STATIC_M: float = _env("CAR_STATIC_M", 1000.0)  # the car goes this far while the phone…
+CAR_STATIC_STILL_M: float = _env("CAR_STATIC_STILL_M", 150.0)  # …stays within this: not in it
+CAR_TOGETHER_M: float = _env("CAR_TOGETHER_M", 3000.0)  # this far with the owner always close: together
+CAR_FRESH_S: int = _env("CAR_FRESH_S", 60)  # an owner position this old when the car starts moving still counts
+CAR_GRACE_S: int = _env("CAR_GRACE_S", 240)  # no fresh position from the owner by then: alert anyway
+CAR_WAKE_EVERY_S: int = _env("CAR_WAKE_EVERY_S", 45)
+# -- Telegram: a command that sends the text it gets on stdin (on the VPS: doas -n /usr/local/sbin/projectai-telegram)
+TELEGRAM_CMD: str = _env("TELEGRAM_CMD", "")

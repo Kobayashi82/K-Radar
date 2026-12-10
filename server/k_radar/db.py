@@ -133,6 +133,28 @@ SCHEMA = [
     );
     CREATE INDEX group_requests_user ON group_requests(user_id);
     """,
+    # -- version 6 (phase 8): GPS trackers shown as people (a user without a phone, paired only with its owner)
+    """
+    CREATE TABLE trackers (
+        user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        source      TEXT NOT NULL UNIQUE,
+        icon        TEXT NOT NULL DEFAULT 'car',
+        color       TEXT NOT NULL DEFAULT '#E53935',
+        watch       INTEGER NOT NULL DEFAULT 1,
+        created_at  INTEGER NOT NULL,
+        last_fix    INTEGER,
+        battery     INTEGER,
+        speed_kmh   REAL,
+        moving      INTEGER NOT NULL DEFAULT 0,
+        gps_lat     REAL,
+        gps_lon     REAL,
+        gps_ts      INTEGER,
+        gps_speed   REAL,
+        state       TEXT
+    );
+    CREATE INDEX trackers_owner ON trackers(owner_id);
+    """,
 ]
 
 

@@ -16,14 +16,17 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
-from . import __version__, config, db, fence, geo, push
+from . import __version__, config, db, fence, geo, push, tracker
 from .ratelimit import FailureLimiter
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     db.migrate()
+    stop = tracker.start()
     yield
+    if stop is not None:
+        stop.set()
 
 
 app = FastAPI(title="K-Radar", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -330,6 +333,29 @@ class Watch(BaseModel):
     distance_m: float
 
 
+class TrackerInfo(BaseModel):
+    """A GPS tracker shown as a person (only to its owner): how it looks and what it last said."""
+
+    icon: str
+    color: str
+    watch: bool  # theft alert on
+    moving: bool
+    battery: int | None = None
+    speed_kmh: float | None = None
+
+
+class TrackerIn(BaseModel):
+    name: str | None = None
+    icon: str | None = Field(default=None, pattern="^(" + "|".join(tracker.ICONS) + ")$")
+    color: str | None = Field(default=None, pattern="^#[0-9A-Fa-f]{6}$")
+    watch: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str | None) -> str | None:
+        return None if v is None else check_name(v)
+
+
 class Friend(BaseModel):
     id: int
     name: str
@@ -342,6 +368,7 @@ class Friend(BaseModel):
     bearing_deg: float | None = None
     position_ts: int | None = None
     accuracy_m: float | None = None
+    tracker: TrackerInfo | None = None  # not a person: a GPS (a car), only ever seen by its owner
 
 
 class Member(BaseModel):
@@ -581,11 +608,13 @@ def friends(user: User, conn: Conn) -> list[Friend]:
             watching.setdefault(r.owner, []).append(Watch(kind=r.kind, distance_m=r.distance))
     rows = conn.execute(
         f"""
-        SELECT u.id, u.name, d.last_seen, s.ghost, p.lat, p.lon, p.accuracy_m, p.ts
+        SELECT u.id, u.name, COALESCE(d.last_seen, p.ts) AS last_seen, s.ghost, p.lat, p.lon, p.accuracy_m, p.ts,
+               t.icon, t.color, t.watch, t.moving, t.battery, t.speed_kmh, t.user_id AS is_tracker
         FROM users u
         LEFT JOIN devices d ON d.user_id = u.id
         LEFT JOIN settings s ON s.user_id = u.id
         LEFT JOIN positions p ON p.user_id = u.id
+        LEFT JOIN trackers t ON t.user_id = u.id
         WHERE u.id IN ({marks(seen)})
         ORDER BY u.name COLLATE NOCASE
         """,
@@ -598,6 +627,9 @@ def friends(user: User, conn: Conn) -> list[Friend]:
             groups=sorted(shared.get(r["id"], ())),
             watching=sorted(watching.get(r["id"], []), key=lambda w: (w.kind, w.distance_m)),
         )
+        if r["is_tracker"] is not None:
+            f.tracker = TrackerInfo(icon=r["icon"], color=r["color"], watch=bool(r["watch"]), moving=bool(r["moving"]),
+                                    battery=r["battery"], speed_kmh=r["speed_kmh"])
         # -- A friend in ghost mode: nothing but the name.
         if not r["ghost"]:
             f.last_seen = r["last_seen"]
@@ -626,7 +658,8 @@ def ble_keys(user: User, conn: Conn) -> list[BleKey]:
     if not seen:
         return []
     ids = [r["user_id"] for r in conn.execute(
-        f"SELECT user_id FROM settings WHERE ghost = 0 AND user_id IN ({marks(seen)})", tuple(seen))]
+        f"SELECT user_id FROM settings WHERE ghost = 0 AND user_id IN ({marks(seen)}) "
+        "AND user_id NOT IN (SELECT user_id FROM trackers)", tuple(seen))]
     with db.transaction(conn):
         keys = {f: ble_key(conn, user, f) for f in ids}
     return [BleKey(friend_id=f, key=base64.b64encode(k).decode()) for f, k in sorted(keys.items())]
@@ -680,7 +713,7 @@ def radar_open(body: RadarOpenIn, user: User, conn: Conn) -> RadarOpenOut:
         FROM users u
         JOIN settings s ON s.user_id = u.id AND s.ghost = 0
         JOIN positions p ON p.user_id = u.id
-        WHERE u.id IN ({marks(seen)})
+        WHERE u.id IN ({marks(seen)}) AND u.id NOT IN (SELECT user_id FROM trackers)
         """,
         tuple(seen),
     ).fetchall()
@@ -740,6 +773,8 @@ def radar(user: User, conn: Conn, ids: str = "") -> list[RadarFriend]:
 def unpair(friend_id: int, user: User, conn: Conn) -> None:
     """Ends a direct pair. Through a group in common they still see each other (leave the group for that)."""
     a, b = pair_key(user, friend_id)
+    if friend_id in tracker.ids(conn):
+        raise HTTPException(403, "a tracker stays with its owner")
     with db.transaction(conn):
         before = {u: visible(conn, u) for u in (user, friend_id)}
         cur = conn.execute("DELETE FROM pairs WHERE user_a = ? AND user_b = ?", (a, b))
@@ -782,6 +817,8 @@ def add_members(group_id: int, body: AddMembersIn, user: User, conn: Conn) -> No
         wanted = [u for u in dict.fromkeys(body.user_ids) if u not in members]
         if any(u not in seen for u in wanted):
             raise HTTPException(404, "not a friend")
+        if set(wanted) & tracker.ids(conn):
+            raise HTTPException(403, "a tracker cannot join groups")
         for u in wanted:
             conn.execute(
                 "INSERT OR REPLACE INTO group_requests (group_id, user_id, by_id, created_at) VALUES (?, ?, ?, ?)",
@@ -940,6 +977,8 @@ def add_rule(body: RuleIn, user: User, conn: Conn) -> RuleOut:
     with db.transaction(conn):
         if body.friend_id is not None and body.friend_id not in visible(conn, user):
             raise HTTPException(404, "not a friend")
+        if body.friend_id is not None and body.friend_id in tracker.ids(conn):
+            raise HTTPException(422, "a tracker has its own alert")
         if body.group_id is not None:
             my_group(conn, body.group_id, user)
         n = conn.execute("SELECT COUNT(*) FROM alert_rules WHERE user_id = ?", (user,)).fetchone()[0]
@@ -1047,6 +1086,22 @@ def location(body: LocationIn, user: User, conn: Conn) -> LocationOut:
         alerts=[AlertOut(friend_id=a.about, name=names[a.about], distance_m=round(a.distance_m), kind=a.kind,
                          threshold_m=a.threshold_m) for a in alerts if a.to == user],
     )
+
+
+@app.put("/trackers/{tracker_id}", status_code=204)
+def edit_tracker(tracker_id: int, body: TrackerIn, user: User, conn: Conn) -> None:
+    """Name, icon, colour and theft alert of one of my trackers."""
+    with db.transaction(conn):
+        row = conn.execute("SELECT owner_id FROM trackers WHERE user_id = ?", (tracker_id,)).fetchone()
+        if row is None or row["owner_id"] != user:
+            raise HTTPException(404, "not your tracker")
+        if body.name is not None:
+            conn.execute("UPDATE users SET name = ? WHERE id = ?", (body.name, tracker_id))
+        for col in ("icon", "color", "watch"):
+            v = getattr(body, col)
+            if v is not None:
+                conn.execute(f"UPDATE trackers SET {col} = ? WHERE user_id = ?", (int(v) if col == "watch" else v,
+                                                                                tracker_id))
 
 
 @app.get("/settings")

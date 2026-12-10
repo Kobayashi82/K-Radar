@@ -434,6 +434,31 @@ primera vez que hace falta (tabla aparte, no en `pairs`).
   aceptar, porque le verían desconocidos. Como el radar es lo primero que se ve, con la app abierta se piden las
   posiciones como con el radar abierto (§5.4): los que estén a menos de 1 km pasan a `CLOSE` mientras tanto.
 
+### Fase 8 — El GPS del coche como una persona más (y aviso de robo)
+
+El coche lleva un GPS TK-Star 905 (con batería; se despierta al moverse). Su fabricante guarda las posiciones y su web
+pide captcha, pero **la app Android no**: habla SOAP con `openapiv3.asmx` (la dirección la da
+`http://www.mytkstar.net/getapp.aspx`): `Login` por dispositivo (`LoginType=1`, `LoginAPP=TKSTAR2`, la clave fija de la
+app) devuelve `deviceID` y una clave de sesión, y `GetTracking` la última posición (con `GMT=0:00`, en UTC), velocidad,
+si es GPS o antenas y la batería. Las credenciales están solo en `/etc/k-radar/k-radar.conf` (`KRADAR_TKSTAR_USER`,
+`KRADAR_TKSTAR_PASS`, `KRADAR_TKSTAR_OWNER` = id del dueño).
+
+- **Un usuario sin móvil** (`trackers`, migración 6), emparejado solo con su dueño: sale en su lista y en su radar como
+  los demás, con icono y color propios (coche rojo por defecto, «Scénic»). No tiene geovalla, ni reglas de aviso, ni
+  clave Bluetooth; no se puede desemparejar ni meter en grupos; nadie lo despierta. El dueño le cambia nombre, icono
+  (coche, furgoneta, moto), color y vigilancia con `PUT /trackers/{id}`; `/friends` trae esos datos en `tracker`.
+- **Lectura:** un hilo del servidor pide la última posición cada 60 s (20 s mientras vigila). Una posición de antenas se
+  enseña con 1 km de precisión y no cuenta para la vigilancia.
+- **Vigilancia (aviso de robo):** el coche «se mueve» con una posición GPS a más de 200 m de donde estaba; vuelve a
+  estar aparcado tras 15 min sin moverse. Al moverse, se despierta al móvil del dueño y se compara: la posición del
+  coche llega 1–2 min tarde, así que el dueño puede ir hasta `300 m + precisión + 1,5 · velocidad · desfase` (velocidad
+  mínima 10 m/s) por detrás y estar conduciéndolo. Más lejos: aviso. Si el coche recorre 1 km y el móvil sigue en el
+  mismo sitio: aviso (el ladrón que sale de donde está el dueño). Si en 4 min no hay posición del dueño: aviso («no sé
+  dónde estás»). Tras 3 km juntos, la vigilancia descansa hasta que vuelva a aparcar. Simulado: conduciendo, nunca
+  avisa (1–6 despertares por viaje); robo con el dueño en casa, aviso a los 3 min (6 si el GPS informa cada 2 min).
+- **Aviso:** push `{"t":"car"}` a la app del dueño y Telegram con `projectai-telegram` de KobaNet
+  (`KRADAR_TELEGRAM_CMD`, con una regla de `doas` para el usuario `kradar`), con el enlace al mapa.
+
 ---
 
 ## 8. Convenciones

@@ -6,6 +6,8 @@ its foreground service. Messages are small JSON objects:
     {"t": "alert", "name": "Ana", "distance_m": 120, "kind": "near", "threshold_m": 300}
                                                     an alert rule fired (near: nearer than threshold; far: farther)
     {"t": "group", "group": "Trabajo", "by": "Koba"}  someone asks me to join a group (accept in the app)
+    {"t": "car", "name": "Scénic", "distance_m": 2300, "lat": 36.7, "lon": -4.4}
+                                                    my car is moving without me (distance_m null: I could not be found)
 
 Without a token in the settings nothing is sent, and each phone hears about things on its own report.
 """
@@ -71,3 +73,9 @@ def alert(user_id: int, about_name: str, distance_m: float, kind: str = "near", 
 def group_request(user_ids: list[int], group_name: str, by_name: str) -> None:
     """«<by_name> te añade a «<group_name>»»: they accept or refuse in the app."""
     send(user_ids, {"t": "group", "group": group_name, "by": by_name})
+
+
+def car(user_id: int, name: str, distance_m: float | None, lat: float, lon: float) -> None:
+    """«<name> se está moviendo sin ti» to the owner's phone."""
+    send([user_id], {"t": "car", "name": name, "distance_m": None if distance_m is None else round(distance_m),
+                     "lat": round(lat, 5), "lon": round(lon, 5)})
