@@ -66,7 +66,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.Checkbox
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -230,29 +233,12 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
         ) {
             HomeBanners(vm, ui, update, onInstallUpdate, onAllowLocation)
 
-            // -- Who is on the radar: by group (scales to many people), those in no group, or the one picked
+            // -- Who is on the radar: by group (scales to many people), those in no group, or the one picked. The
+            // -- chosen one goes first so it is always in sight; the rest scroll sideways, and with many groups a
+            // -- button at the end lists them all.
             val others = allFriends.any { it.groups.isEmpty() } && ui.groups.isNotEmpty()
             if (ui.groups.isNotEmpty() || filter.kind == RadarFilter.Kind.Person) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(filter.kind == RadarFilter.Kind.All, { vm.setRadarFilter(RadarFilter()) }, { Text("Todos") })
-                    if (filter.kind == RadarFilter.Kind.Person) {
-                        val name = allFriends.firstOrNull { it.id == filter.id }?.name ?: "…"
-                        FilterChip(
-                            true, { vm.setRadarFilter(RadarFilter()) }, { Text(name) },
-                            leadingIcon = { Box(Modifier.size(10.dp).background(colorOf(filter.id ?: 0), CircleShape)) },
-                            trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Ver a todos", Modifier.size(16.dp)) },
-                        )
-                    }
-                    ui.groups.forEach { g ->
-                        FilterChip(
-                            filter.kind == RadarFilter.Kind.Group && filter.id == g.id,
-                            { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Group, g.id)) }, { Text(g.name) },
-                        )
-                    }
-                    if (others) {
-                        FilterChip(filter.kind == RadarFilter.Kind.Others, { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Others)) }, { Text("Sin grupo") })
-                    }
-                }
+                GroupChips(vm, ui, others, colorOf)
             }
 
             // -- Radar or list: each with the whole screen
@@ -440,6 +426,69 @@ private fun radarNotice(ui: UiState, list: List<Mark>, hasCompass: Boolean, unre
     else -> "Sostén el móvil plano, con la parte de arriba hacia delante"
 }
 
+/** On the radar or not, in the friend's colour: a full disc with a tick, or an empty ring. */
+@Composable
+private fun RadarToggle(color: Color, on: Boolean) {
+    val fill by animateColorAsState(if (on) color else Color.Transparent, label = "toggle")
+    val ring by animateColorAsState(if (on) color else color.copy(alpha = 0.5f), label = "ring")
+    Box(Modifier.padding(start = 4.dp).size(26.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(24.dp).background(fill, CircleShape).border(2.dp, ring, CircleShape), contentAlignment = Alignment.Center) {
+            if (on) Icon(Icons.Filled.Check, contentDescription = "En el radar", tint = Color.Black.copy(alpha = 0.75f), modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** Todos, the groups (the chosen one first), Sin grupo; a sideways row, plus a list of all of them when there are many. */
+@Composable
+private fun GroupChips(vm: AppViewModel, ui: UiState, others: Boolean, colorOf: (Long) -> Color) {
+    val filter = ui.radarFilter
+    val scroll = rememberScrollState()
+    LaunchedEffect(filter) { scroll.animateScrollTo(0) }
+    val groups = ui.groups.sortedByDescending { filter.kind == RadarFilter.Kind.Group && filter.id == it.id }
+    var all by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(filter.kind == RadarFilter.Kind.All, { vm.setRadarFilter(RadarFilter()) }, { Text("Todos") })
+            if (filter.kind == RadarFilter.Kind.Person) {
+                val name = ui.friends.firstOrNull { it.id == filter.id }?.name ?: "…"
+                FilterChip(
+                    true, { vm.setRadarFilter(RadarFilter()) }, { Text(name) },
+                    leadingIcon = { Box(Modifier.size(10.dp).background(colorOf(filter.id ?: 0), CircleShape)) },
+                    trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Ver a todos", Modifier.size(16.dp)) },
+                )
+            }
+            if (others && filter.kind == RadarFilter.Kind.Others) {
+                FilterChip(true, { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Others)) }, { Text("Sin grupo") })
+            }
+            groups.forEach { g ->
+                FilterChip(
+                    filter.kind == RadarFilter.Kind.Group && filter.id == g.id,
+                    { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Group, g.id)) }, { Text(g.name) },
+                )
+            }
+            if (others && filter.kind != RadarFilter.Kind.Others) {
+                FilterChip(false, { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Others)) }, { Text("Sin grupo") })
+            }
+        }
+        if (ui.groups.size >= 3) {
+            Box {
+                IconButton(onClick = { all = true }) { Icon(Icons.Filled.ExpandMore, contentDescription = "Todos los grupos") }
+                DropdownMenu(expanded = all, onDismissRequest = { all = false }) {
+                    val pick = { f: RadarFilter -> all = false; vm.setRadarFilter(f) }
+                    DropdownMenuItem(text = { Text("Todos") }, onClick = { pick(RadarFilter()) })
+                    ui.groups.sortedBy { it.name.lowercase() }.forEach { g ->
+                        DropdownMenuItem(
+                            text = { Text(g.name, fontWeight = if (filter.kind == RadarFilter.Kind.Group && filter.id == g.id) FontWeight.Bold else null) },
+                            onClick = { pick(RadarFilter(RadarFilter.Kind.Group, g.id)) },
+                        )
+                    }
+                    if (others) DropdownMenuItem(text = { Text("Sin grupo") }, onClick = { pick(RadarFilter(RadarFilter.Kind.Others)) })
+                }
+            }
+        }
+    }
+}
+
 /** A row of the list: tapping it takes them off the radar or puts them back ([onRadar]). */
 @Composable
 private fun MarkRow(m: Mark, heading: Float?, onRadar: Boolean, onToggle: () -> Unit, onFind: () -> Unit) {
@@ -448,8 +497,7 @@ private fun MarkRow(m: Mark, heading: Float?, onRadar: Boolean, onToggle: () -> 
         Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = onRadar, onCheckedChange = { onToggle() })
-        Box(Modifier.size(12.dp).background(m.color.copy(alpha = (if (m.stale) 0.4f else 1f) * dim), CircleShape))
+        RadarToggle(m.color, onRadar)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(m.friend.name, style = MaterialTheme.typography.titleMedium,

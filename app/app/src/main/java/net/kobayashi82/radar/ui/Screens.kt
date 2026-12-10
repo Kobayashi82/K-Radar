@@ -236,7 +236,6 @@ fun InviteCodeDialog(invite: Invite, onClose: () -> Unit) {
 @Composable
 private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
     var query by rememberSaveable { mutableStateOf("") }
-    var folded by rememberSaveable { mutableStateOf(setOf<String>()) }
     var friendSheet by remember { mutableStateOf<Long?>(null) }
     var groupSheet by remember { mutableStateOf<Long?>(null) }
     var adding by remember { mutableStateOf<Long?>(null) }
@@ -305,7 +304,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                 if (g == null && (people.isEmpty() || ui.groups.isEmpty())) return@forEach
                 val shown = people.filter(match)
                 if (q.isNotEmpty() && shown.isEmpty()) return@forEach
-                val open = key !in folded || q.isNotEmpty()
+                val open = key in ui.peopleOpen || q.isNotEmpty()
                 item(key = key) {
                     PeopleHeader(
                         title = g?.name ?: "Sin grupo",
@@ -315,7 +314,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                             else -> "${g.members.size} personas" + if (g.pending.isNotEmpty()) " · ${g.pending.size} pendiente" + (if (g.pending.size > 1) "s" else "") else ""
                         },
                         open = open,
-                        onToggle = { folded = if (key in folded) folded - key else folded + key },
+                        onToggle = { vm.togglePeopleSection(key) },
                         onRadar = if (g != null) ({ vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Group, g.id)) })
                         else ({ vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Others)) }),
                         onMore = g?.let { { groupSheet = it.id } },
@@ -546,7 +545,10 @@ private fun SetupBanner(ui: UiState, onOpen: () -> Unit, onHide: () -> Unit) {
     }
 }
 
-/** One line: when this phone last sent its position and what the service is doing. */
+/**
+ * One short line, only when it tells something: a location problem, a position that hasn't gone out for a while, or
+ * someone else watching us on their radar. «Enviada ahora» or «tienes el radar abierto» are obvious: nothing then.
+ */
 @Composable
 private fun LocationStatus(ui: UiState) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -556,14 +558,16 @@ private fun LocationStatus(ui: UiState) {
             now = System.currentTimeMillis()
         }
     }
-    val text = when {
-        ui.locationProblem != null -> ui.locationProblem
-        ui.sentAt != null -> "Ubicación enviada ${formatAgo(ui.sentAt / 1000, now)} · ${Tracker.serviceText()}"
-        else -> "Buscando tu ubicación…"
+    val sent = ui.sentAt
+    val (text, bad) = when {
+        ui.locationProblem != null -> ui.locationProblem to true
+        sent != null && now - sent > 20 * 60_000L && ui.mode != "FENCE" -> "Tu ubicación no sale desde ${formatAgo(sent / 1000, now)}" to true
+        now < ui.tracker.othersUntil -> "Alguien te tiene en su radar" to false
+        else -> return
     }
     Text(
         text, style = MaterialTheme.typography.bodySmall,
-        color = if (ui.locationProblem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (bad) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 4.dp),
     )
 }
@@ -770,14 +774,11 @@ private fun AlertsScreen(vm: AppViewModel, ui: UiState) {
                 }
             }
             items(ui.rules, key = { "r${it.id}" }) { r ->
+                val title = "${ruleTarget(r, ui.friends, ui.groups)} ${ruleWhen(r.kind, r.distanceM)}"
                 SettingRow(
-                    title = "${ruleTarget(r, ui.friends, ui.groups)} ${ruleWhen(r.kind, r.distanceM)}",
+                    title = title,
                     subtitle = if (r.kind == "far") "Te avisa cuando se aleje más de eso" else "Te avisa cuando se acerque a menos de eso",
-                    trailing = {
-                        IconButton(onClick = { vm.deleteRule(r) }, enabled = !ui.busy) {
-                            Icon(Icons.Filled.Close, contentDescription = "Quitar aviso")
-                        }
-                    },
+                    trailing = { DeleteRuleButton(title, enabled = !ui.busy) { vm.deleteRule(r) } },
                 )
             }
             val watchers = ui.friends.filter { it.watching.isNotEmpty() }

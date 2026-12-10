@@ -59,6 +59,11 @@ class Store(context: Context) {
         get() = prefs.getFloat("radar_range", 0f).toDouble()
         set(value) = prefs.edit { putFloat("radar_range", value.toFloat()) }
 
+    /** Sections of Personas opened by hand («g3», «others»); folded by default. */
+    var peopleOpen: Set<String>
+        get() = prefs.getStringSet("people_open", emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit { putStringSet("people_open", value) }
+
     /** «radar» or «list». */
     var radarView: String
         get() = prefs.getString("radar_view", "radar") ?: "radar"

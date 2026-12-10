@@ -15,7 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -193,6 +193,29 @@ fun AcceptDialog(busy: Boolean, initial: String, onAccept: (String) -> Unit, onC
 
 // ── a friend ─────────────────────────────────────────────────────────
 
+/**
+ * A bin, not an ✕ (an ✕ reads as «close this»), and it asks first: deleting an alert by mistake is easy, noticing it
+ * isn't.
+ */
+@Composable
+fun DeleteRuleButton(what: String, enabled: Boolean = true, onDelete: () -> Unit) {
+    var asking by remember { mutableStateOf(false) }
+    IconButton(onClick = { asking = true }, enabled = enabled) {
+        Icon(Icons.Outlined.Delete, contentDescription = "Borrar aviso", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text("¿Borrar este aviso?") },
+            text = { Text(what) },
+            confirmButton = {
+                TextButton(onClick = { asking = false; onDelete() }) { Text("Borrar", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancelar") } },
+        )
+    }
+}
+
 /** A friend's sheet: where you share them from, your alerts about them, theirs about you (discreetly), «Quitar». */
 @Composable
 fun FriendDialog(
@@ -223,7 +246,7 @@ fun FriendDialog(
                 own.forEach { r ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Cuando esté ${ruleWhen(r.kind, r.distanceM)}", Modifier.weight(1f))
-                        IconButton(onClick = { onDeleteRule(r) }) { Icon(Icons.Filled.Close, contentDescription = "Quitar aviso") }
+                        DeleteRuleButton("Cuando esté ${ruleWhen(r.kind, r.distanceM)}") { onDeleteRule(r) }
                     }
                 }
                 general.forEach { r ->
