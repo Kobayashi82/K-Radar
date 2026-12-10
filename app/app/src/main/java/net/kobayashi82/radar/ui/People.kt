@@ -228,14 +228,18 @@ fun FriendDialog(
         title = { Text(f.name) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                val where = buildList {
-                    if (f.direct) add("emparejados")
-                    groups.filter { it.id in f.groups }.forEach { add("«${it.name}»") }
+                // -- How we see each other, each way with its own button: «Quitar» alone at the bottom read like
+                // -- removing an alert, or putting them out of a group
+                Text("Cómo os veis", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                if (f.direct) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Emparejados con código", Modifier.weight(1f))
+                        TextButton(onClick = { confirming = true }) { Text("Desemparejar", color = MaterialTheme.colorScheme.error) }
+                    }
                 }
-                Text(
-                    "Os veis por: ${where.joinToString(", ")}", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                groups.filter { it.id in f.groups }.forEach { g ->
+                    Text("En el grupo «${g.name}»", Modifier.padding(vertical = 8.dp))
+                }
                 Spacer(Modifier.height(14.dp))
                 Text("Tus avisos sobre ${f.name}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 val own = rules.filter { it.friendId == f.id }
@@ -271,21 +275,18 @@ fun FriendDialog(
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } },
-        dismissButton = {
-            if (f.direct) TextButton(onClick = { confirming = true }) { Text("Quitar", color = MaterialTheme.colorScheme.error) }
-        },
     )
     if (confirming) {
         AlertDialog(
             onDismissRequest = { confirming = false },
-            title = { Text("¿Quitar a ${f.name}?") },
+            title = { Text(if (f.groups.isEmpty()) "¿Quitar a ${f.name}?" else "¿Desemparejarte de ${f.name}?") },
             text = {
                 Text(
                     if (f.groups.isEmpty()) "Dejaréis de veros en el radar y de recibir avisos el uno del otro. Para volver, otro código."
                     else "Dejáis de estar emparejados, pero seguiréis viéndoos por el grupo. Para dejar de veros, sal del grupo.",
                 )
             },
-            confirmButton = { TextButton(onClick = { confirming = false; onUnpair() }) { Text("Quitar") } },
+            confirmButton = { TextButton(onClick = { confirming = false; onUnpair() }) { Text(if (f.groups.isEmpty()) "Quitar" else "Desemparejar") } },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancelar") } },
         )
     }
