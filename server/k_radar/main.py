@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 
 from . import __version__, config, db, fence, geo, push, tracker
@@ -489,6 +490,12 @@ class Health(BaseModel):
 @app.get("/health")
 def health() -> Health:
     return Health()
+
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    """In a browser, radar.<domain> is the administrator's page (behind Authelia)."""
+    return RedirectResponse("/admin", status_code=302)
 
 
 @app.post("/register")

@@ -92,3 +92,8 @@ def test_rename_put_out_delete_group_and_cancel_code(client, monkeypatch):
     tracker.poll_once(Fake(), db.connect(), 1_000_030)
     vg = client.get("/groups", headers=auth(koba)).json()[0]
     assert client.delete(f"/admin/api/groups/{vg['id']}", headers=ADMIN).status_code == 403
+
+
+def test_root_goes_to_admin(client):
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/admin"
