@@ -97,3 +97,19 @@ def test_rename_put_out_delete_group_and_cancel_code(client, monkeypatch):
 def test_root_goes_to_admin(client):
     r = client.get("/", follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "/admin"
+
+
+def test_a_gps_is_not_revoked(client, monkeypatch):
+    koba = register(client, "Koba", secret=SECRET)
+    monkeypatch.setattr(config, "TKSTAR_OWNER", koba["user_id"])
+
+    class Fake:
+        device_id = "1"
+
+        def last_fix(self):
+            return Fix(36.7, -4.4, 1_000_000)
+
+    conn = db.connect()
+    tracker.poll_once(Fake(), conn, 1_000_030)
+    car = conn.execute("SELECT user_id FROM trackers").fetchone()[0]
+    assert client.delete(f"/admin/api/users/{car}", headers=ADMIN).status_code == 403

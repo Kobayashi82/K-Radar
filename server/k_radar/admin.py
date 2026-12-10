@@ -159,6 +159,9 @@ def revoke(user_id: int, _: Admin, conn: Conn) -> None:
     with db.transaction(conn):
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
             raise HTTPException(404, "no such user")
+        # -- A GPS comes back on the next reading anyway (with its defaults): it is set up in k-radar.conf
+        if conn.execute("SELECT 1 FROM trackers WHERE user_id = ?", (user_id,)).fetchone() is not None:
+            raise HTTPException(403, "a GPS is removed from the server's settings, not here")
         around = everyone_around(conn, user_id)
         before = {u: visible(conn, u) for u in around}
         owned = [r["id"] for r in conn.execute("SELECT id FROM groups WHERE owner_id = ?", (user_id,))]

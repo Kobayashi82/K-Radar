@@ -123,7 +123,7 @@ function render() {
       <td>${u.groups.map((g) => `<span class="chip">«${esc(gname(g))}»</span>`).join(" ") || "—"}</td>
       <td class="actions">
         <button data-rename="${u.id}">Nombre</button>
-        <button class="danger" data-revoke="${u.id}">Revocar</button>
+        ${u.tracker ? "" : `<button class="danger" data-revoke="${u.id}">Revocar</button>`}
       </td></tr>`).join("")}
   </table>`;
 
@@ -154,8 +154,7 @@ document.addEventListener("click", (e) => {
   const d = b.dataset;
   if (d.revoke) {
     const u = S.users.find((u) => u.id === +d.revoke);
-    act(`¿Revocar a ${u.name}?\n\nSe borra su cuenta: desaparece de todos los radares y grupos, y su móvil deja de funcionar.` +
-        (u.tracker ? "\n\n(Es un GPS: si sigue configurado en el servidor, volverá a aparecer.)" : ""),
+    act(`¿Revocar a ${u.name}?\n\nSe borra su cuenta: desaparece de todos los radares y grupos, y su móvil deja de funcionar.`,
         "DELETE", `/users/${u.id}`, null, `${u.name}: cuenta revocada`);
   } else if (d.rename) {
     const u = S.users.find((u) => u.id === +d.rename);
