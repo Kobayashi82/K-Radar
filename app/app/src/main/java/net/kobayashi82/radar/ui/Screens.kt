@@ -42,6 +42,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -290,6 +291,15 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
             Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         ) {
+            // -- By groups (folding sections) or everyone in one list by name
+            if (ui.groups.isNotEmpty()) {
+                item(key = "view") {
+                    Row(Modifier.padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(!ui.peopleByName, { vm.setPeopleByName(false) }, { Text("Grupos") })
+                        FilterChip(ui.peopleByName, { vm.setPeopleByName(true) }, { Text("Personas") })
+                    }
+                }
+            }
             if (ui.friends.size > 6) {
                 item(key = "search") {
                     OutlinedTextField(
@@ -309,8 +319,13 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                     )
                 }
             }
+            if (ui.peopleByName && ui.groups.isNotEmpty()) {
+                items(people.filter(match).sortedBy { it.name.lowercase() }, key = { "name-${it.id}" }) { f ->
+                    PersonRow(f, colorFor(f.id, ui), onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
+                }
+            }
             // -- The vehicles group first (only its vehicles: not me), then the groups of people
-            val sections = ui.groups.sortedByDescending { it.vehicles }.map { g ->
+            val sections = if (ui.peopleByName) emptyList() else ui.groups.sortedByDescending { it.vehicles }.map { g ->
                 Triple("g${g.id}", g, if (g.vehicles) vehicles.filter { g.id in it.groups } else people.filter { g.id in it.groups })
             } +
                 listOf(Triple("others", null, people.filter { it.groups.isEmpty() }))

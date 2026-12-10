@@ -72,6 +72,11 @@ class Store(context: Context) {
         }?.toMap() ?: emptyMap()
         set(value) = prefs.edit { putStringSet("friend_colors", value.map { (id, hex) -> "$id=$hex" }.toSet()) }
 
+    /** Personas by groups (false) or one list of everyone by name (true). */
+    var peopleByName: Boolean
+        get() = prefs.getBoolean("people_by_name", false)
+        set(value) = prefs.edit { putBoolean("people_by_name", value) }
+
     /** «radar» or «list». */
     var radarView: String
         get() = prefs.getString("radar_view", "radar") ?: "radar"

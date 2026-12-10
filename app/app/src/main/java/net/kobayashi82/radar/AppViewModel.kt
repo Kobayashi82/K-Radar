@@ -83,6 +83,8 @@ data class UiState(
     val radarView: RadarView = RadarView.Radar,
     /** Sections of Personas that are open (the rest folded), remembered. */
     val peopleOpen: Set<String> = emptySet(),
+    /** Personas as one list of everyone by name, instead of by groups. */
+    val peopleByName: Boolean = false,
     val tracker: Tracker.Status = Tracker.Status(),
     /** Friends heard over Bluetooth now, and how Bluetooth is doing (phase 6). */
     val ble: Map<Long, Ble.Reading> = emptyMap(),
@@ -110,7 +112,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             friendColors = store.friendColors,
             radarRange = store.radarRange.takeIf { it > 0 },
             radarView = if (store.radarView == "list") RadarView.List else RadarView.Radar,
-            peopleOpen = store.peopleOpen,
+            peopleOpen = store.peopleOpen, peopleByName = store.peopleByName,
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -396,6 +398,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setRadarRange(m: Double?) {
         store.radarRange = m ?: 0.0
         _ui.update { it.copy(radarRange = m) }
+    }
+
+    fun setPeopleByName(on: Boolean) {
+        store.peopleByName = on
+        _ui.update { it.copy(peopleByName = on) }
     }
 
     fun togglePeopleSection(key: String) {
