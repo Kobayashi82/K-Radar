@@ -56,20 +56,21 @@ ALERT_FRESH_S: int = _env("ALERT_FRESH_S", 30)
 ALERT_MAX_ACC_M: float = _env("ALERT_MAX_ACC_M", 100.0)
 
 # -- Modes by distance to the nearest friend (§5.1)
-NEAR_M: float = _env("NEAR_M", 1000.0)  # below: NEAR (no geofence)
+NEAR_M: float = _env("NEAR_M", 500.0)  # below: NEAR (no geofence); beyond it, always a geofence
 CLOSE_M: float = _env("CLOSE_M", 300.0)  # below: CLOSE
 NEAR_INTERVAL_S: int = _env("NEAR_INTERVAL_S", 60)
 CLOSE_INTERVAL_S: int = _env("CLOSE_INTERVAL_S", 10)
 HEARTBEAT_S: int = _env("HEARTBEAT_S", 1800)  # FENCE: a report every so often anyway (last_seen)
-RETRY_HIGH_ACCURACY_S: int = _env("RETRY_HIGH_ACCURACY_S", 15)  # accuracy too poor for a fence: try again, precise
+RETRY_HIGH_ACCURACY_S: int = _env("RETRY_HIGH_ACCURACY_S", 15)  # fix rougher than the fence it gets: one GPS fix
 
-# -- Geofences (§5.2): latency margin M = V_MAX * T_LAT (how far a phone may go before Android reports the exit)
+# -- Geofences (§5.2). The simulator moves phones at up to V_MAX and delays exits by up to T_LAT (no longer a margin
+# -- the fences keep: that kept every friend within ~6 km in NEAR all day, see K-Radar.md §5.2)
 V_MAX_MS: float = _env("V_MAX_MS", 120 / 3.6)
 T_LAT_S: float = _env("T_LAT_S", 120.0)
 FENCE_MIN_M: float = _env("FENCE_MIN_M", 150.0)  # Android geofences are not reliable below this
 FENCE_MAX_BASE_M: float = _env("FENCE_MAX_BASE_M", 5000.0)  # r_max = max(this, d_min / FENCE_MAX_DIV)
 FENCE_MAX_DIV: float = _env("FENCE_MAX_DIV", 20.0)
-GOOD_ACCURACY_M: float = _env("GOOD_ACCURACY_M", 50.0)  # worse than this and no fence fits: ask for HIGH_ACCURACY
+GOOD_ACCURACY_M: float = _env("GOOD_ACCURACY_M", 50.0)  # worse than this and than the fence: ask for one GPS fix
 
 # -- Pushes through ntfy (§2). Empty token: no pushes (each phone hears about things on its own report)
 NTFY_URL: str = _env("NTFY_URL", "http://127.0.0.1:4025")
@@ -77,9 +78,10 @@ NTFY_TOKEN: str = _env("NTFY_TOKEN", "")  # the server's: writes kr-*
 NTFY_APP_TOKEN: str = _env("NTFY_APP_TOKEN", "")  # the phones': reads kr-* (each one only knows its own topic)
 NTFY_PUBLIC_URL: str = _env("NTFY_PUBLIC_URL", "https://radar.kobayashi82.net/push")
 
-# -- Opening the radar (§5.4): beyond RADAR_FAR_M nobody is woken; below NEAR_M the friend goes CLOSE for
+# -- Opening the radar (§5.4): beyond RADAR_FAR_M nobody is woken; below RADAR_BOOST_M the friend goes CLOSE for
 # -- RADAR_BOOST_S, renewed while the radar stays open; in between, one report.
 RADAR_FAR_M: float = _env("RADAR_FAR_M", 50_000.0)
+RADAR_BOOST_M: float = _env("RADAR_BOOST_M", 1000.0)
 RADAR_BOOST_S: int = _env("RADAR_BOOST_S", 300)
 RADAR_WAKE_EVERY_S: int = _env("RADAR_WAKE_EVERY_S", 60)  # at most one push per viewer and friend this often
 

@@ -1,19 +1,22 @@
 """Modes, dynamic geofences and proximity alerts (K-Radar.md §5.1–§5.3). Pure: no database, no network, no clock.
 
-The guarantee, for every pair (A, B) of friends where at least one is in FENCE mode:
+Beyond NEAR_M of every friend a phone is always in FENCE. For each pair (A, B) the room is
 
-    reach(A) + reach(B) + acc_A + acc_B + M  <=  min over the pair's edges e of |d(center_A, center_B) - e|
+    room(A, B) = min over the pair's edges e of |d(center_A, center_B) - e|  -  acc_A - acc_B
 
-where center is the fence centre (FENCE) or the last reported position (NEAR/CLOSE), and reach is how far the phone may
-be from its centre without the server hearing about it: the fence radius in FENCE, and V_MAX * interval in NEAR/CLOSE
-(it reports every interval). M = V_MAX * T_LAT covers the minutes Android may take to report a fence exit. While it
-holds, the distance between A and B cannot cross an edge without one of them reporting first. The edges of a pair
-are the distances where an alert rule of either side fires or re-arms (phase 7: «a menos de 2 km», «a más de 5 km»…);
-the default is the single R of §5.3.
+where center is the fence centre (FENCE) or the last reported position (NEAR/CLOSE). The edges of a pair are the
+distances where an alert rule of either side fires or re-arms (phase 7: «a menos de 2 km», «a más de 5 km»…); the
+default is R of §5.3 and where it re-arms. Each side's fence takes at most half the room, never less than FENCE_MIN:
 
-When a report breaks it for a friend X in FENCE (A comes closer, or A has to leave FENCE), X is woken (push) to report
-too: `Decision.wake`. Until X reports, the pair is "pending". To avoid two phones fighting for the same room, each
-side takes at most half of the slack of a pair, unless the other side leaves it more (it is in NEAR, or far).
+    radius_A <= max(room / 2, FENCE_MIN)
+
+so two fences cannot both hide a crossing of an edge (but for FENCE_MIN). A phone outside FENCE is not counted: it
+reports when it moves. There is no margin for the minutes Android may take to report an exit (it used to be
+V_MAX * T_LAT = 4 km, and with it every friend within ~6 km stayed in NEAR all day): an alert may come that late.
+
+When a report leaves a friend X in FENCE with more than its half (A comes closer), X is woken (push) to report too and
+shrink: `Decision.wake`. Until X reports, the pair is "pending". Nobody at FENCE_MIN is woken, so two phones never
+wake each other back and forth.
 """
 
 from __future__ import annotations
@@ -51,11 +54,6 @@ class Params:
     rearm_min: float = config.ALERT_REARM_MIN_M
     fresh_far_s: int = config.ALERT_FRESH_FAR_S
 
-    @property
-    def margin(self) -> float:
-        """M: how far a phone may travel while Android takes its time to report a fence exit."""
-        return self.v_max * self.t_lat
-
     def interval(self, mode: str) -> int:
         return {NEAR: self.near_interval_s, CLOSE: self.close_interval_s}.get(mode, self.heartbeat_s)
 
@@ -75,11 +73,6 @@ class State:
     radius: float | None = None  # FENCE only
     interval: int | None = None  # NEAR/CLOSE: how often it reports (default: the mode's)
 
-    def reach(self, p: Params) -> float:
-        if self.mode == FENCE:
-            return self.radius or 0.0
-        return p.v_max * (self.interval or p.interval(self.mode))
-
 
 @dataclass
 class Decision:
@@ -97,64 +90,67 @@ class Decision:
 Edges = dict[int, tuple[float, ...]]  # friend id -> the distances that pair must not cross unseen
 
 
-def slack(a: State, b: State, p: Params, edges: tuple[float, ...] | None = None) -> float:
-    """The room a pair has for both reaches: distance to the nearest edge - acc_a - acc_b - M (no edges: unlimited)."""
-    edges = (p.r,) if edges is None else edges
+def default_edges(p: Params = DEFAULT) -> tuple[float, ...]:
+    """The default alert of §5.3: where it fires (R) and where it re-arms."""
+    return (p.enter_m, p.exit_m)
+
+
+def room(a: State, b: State, p: Params = DEFAULT, edges: tuple[float, ...] | None = None) -> float:
+    """The room a pair has for both fences: distance to the nearest edge - acc_a - acc_b (no edges: unlimited)."""
+    edges = default_edges(p) if edges is None else edges
     if not edges:
         return math.inf
     d = geo.distance_m(a.lat, a.lon, b.lat, b.lon)
-    return min(abs(d - e) for e in edges) - a.acc - b.acc - p.margin
+    return min(abs(d - e) for e in edges) - a.acc - b.acc
+
+
+def share(a: State, b: State, p: Params = DEFAULT, edges: tuple[float, ...] | None = None) -> float:
+    """The most a fence of either side may take: half the room, never below FENCE_MIN."""
+    return max(room(a, b, p, edges) / 2, p.fence_min)
 
 
 def holds(a: State, b: State, p: Params = DEFAULT, edges: tuple[float, ...] | None = None) -> bool:
-    """The invariant for a pair (only meaningful when at least one is in FENCE)."""
-    return a.reach(p) + b.reach(p) <= slack(a, b, p, edges) + 1e-6
+    """For a pair both in FENCE: neither takes more than its share."""
+    s = share(a, b, p, edges) + 1e-6
+    return (a.radius or 0.0) <= s and (b.radius or 0.0) <= s
 
 
 def decide(me: State, friends: list[State], p: Params = DEFAULT, edges: Edges | None = None) -> Decision:
     """
     A new report from `me` (its `lat/lon/acc`; its old mode and radius are ignored). `friends`: the current state of
     each friend that shares its position (not in ghost mode, has reported at least once). `edges`: per friend, the
-    distances to watch ([edges_of]); None = just R for everyone.
+    distances to watch ([edges_of]); None = the default alert for everyone.
     """
     if not friends:
         return Decision(FENCE, p.fence_max_base, p.heartbeat_s)
 
-    dists = {f.id: geo.distance_m(me.lat, me.lon, f.lat, f.lon) for f in friends}
-    d_min = min(dists.values())
+    d_min = min(geo.distance_m(me.lat, me.lon, f.lat, f.lon) for f in friends)
 
     if d_min < p.near_m:
+        # -- No GPS here unless the fix is rough: the phone reports only when it moves, so a rough fix would stay
         mode = CLOSE if d_min < p.close_m else NEAR
-        return _leave_fence(me, friends, mode, p.interval(mode), d_min, p, edges)
+        return Decision(mode, None, p.interval(mode), high_accuracy=me.acc > p.good_accuracy, d_min=d_min,
+                        wake=_wake(me, friends, p, edges))
 
-    r_max = max(p.fence_max_base, d_min / p.fence_max_div)
-    radius = r_max
+    radius = max(p.fence_max_base, d_min / p.fence_max_div)
     for f in friends:
-        s = slack(me, f, p, _edges(edges, f.id))
-        avail = s - f.reach(p)  # never more than this: the invariant
-        # -- Half of the pair's room, unless the friend leaves more (it is far, or will shrink when it reports)
-        radius = min(radius, avail, max(s / 2, p.fence_min) if f.mode == FENCE else avail)
+        radius = min(radius, share(me, f, p, _edges(edges, f.id)))
 
-    if radius >= p.fence_min:
-        return Decision(FENCE, radius, p.heartbeat_s, d_min=d_min)
-
-    # -- No fence fits. A poor fix (wifi, cell towers): try again with GPS soon. Otherwise report every minute, and
-    # -- wake the friends whose fences take more than their half, so they leave room.
-    if me.acc > p.good_accuracy:
-        return _leave_fence(me, friends, NEAR, p.retry_high_accuracy_s, d_min, p, edges, high_accuracy=True)
-    return _leave_fence(me, friends, NEAR, p.near_interval_s, d_min, p, edges)
+    # -- A fix rougher than the fence it would get (cell towers, a bad wifi one): the centre could be off by more than
+    # -- the fence, so ask for one GPS fix first. Only once per exit: the next one is precise.
+    if me.acc > p.good_accuracy and me.acc > radius:
+        return Decision(NEAR, None, p.retry_high_accuracy_s, high_accuracy=True, d_min=d_min)
+    return Decision(FENCE, radius, p.heartbeat_s, d_min=d_min, wake=_wake(me, friends, p, edges, radius))
 
 
 def _edges(edges: Edges | None, friend: int) -> tuple[float, ...] | None:
     return None if edges is None else edges.get(friend, ())
 
 
-def _leave_fence(me: State, friends: list[State], mode: str, interval: int, d_min: float, p: Params,
-                 edges: Edges | None, high_accuracy: bool = False) -> Decision:
-    """`me` reports every `interval` from now on: wake the friends in FENCE for which that breaks the invariant."""
-    new = State(me.id, me.lat, me.lon, me.acc, mode, None, interval)
-    wake = [f.id for f in friends if f.mode == FENCE and not holds(new, f, p, _edges(edges, f.id))]
-    return Decision(mode, None, interval, high_accuracy=high_accuracy, d_min=d_min, wake=wake)
+def _wake(me: State, friends: list[State], p: Params, edges: Edges | None, radius: float | None = None) -> list[int]:
+    """The friends in FENCE left with more than their share by this report: they must report and shrink."""
+    new = State(me.id, me.lat, me.lon, me.acc, FENCE if radius else NEAR, radius)
+    return [f.id for f in friends if f.mode == FENCE and (f.radius or 0.0) > share(new, f, p, _edges(edges, f.id)) + 1e-6]
 
 
 # ── alerts (§5.3, phase 7) ────────────────────────────────────────────

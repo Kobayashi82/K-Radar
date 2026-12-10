@@ -145,7 +145,7 @@ def test_location_modes_and_alerts(client):
     assert 49_000 < f["distance_m"] < 51_000 and f["bearing_deg"] < 1
     # -- Bea arrives next to Ana (both precise and fresh): Bea is told now, Ana on her own next report (no push yet)
     r = loc(client, bea, 36.7209, -4.42)
-    assert r["mode"] == "CLOSE" and r["fence"] is None and r["high_accuracy"]
+    assert r["mode"] == "CLOSE" and r["fence"] is None and not r["high_accuracy"]
     assert [(a["name"], a["distance_m"]) for a in r["alerts"]] == [("Ana", 100)]
     r = loc(client, ana, 36.72, -4.42)
     assert r["mode"] == "CLOSE"
@@ -160,7 +160,7 @@ def test_location_modes_and_alerts(client):
 def test_location_rough_fix_asks_for_gps(client):
     ana, bea = pair(client)
     loc(client, bea, 36.72, -4.42)
-    r = loc(client, ana, 36.76, -4.42, acc=1500)  # ~4.4 km, wifi-grade fix: no fence fits
+    r = loc(client, ana, 36.76, -4.42, acc=3000)  # ~4.4 km, a cell-tower fix rougher than its fence
     assert r["mode"] == "NEAR" and r["high_accuracy"] and r["interval_s"] == config.RETRY_HIGH_ACCURACY_S
 
 

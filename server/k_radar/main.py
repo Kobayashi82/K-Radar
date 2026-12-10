@@ -652,12 +652,12 @@ class RadarOpenIn(BaseModel):
 
 
 class RadarOpenOut(BaseModel):
-    boosted: list[int] = []  # friends asked to go CLOSE (within NEAR_M)
-    woken: list[int] = []  # friends asked for one report (NEAR_M – RADAR_FAR_M)
+    boosted: list[int] = []  # friends asked to go CLOSE (within RADAR_BOOST_M)
+    woken: list[int] = []  # friends asked for one report (RADAR_BOOST_M – RADAR_FAR_M)
 
 
 # -- (viewer, friend) -> last push for the radar (unix s, boosted?): nobody can keep another phone busy. A friend who
-# -- was only woken may be boosted before the wait is over, once their fresh position puts them within NEAR_M.
+# -- was only woken may be boosted before the wait is over, once their fresh position puts them within RADAR_BOOST_M.
 _radar_pushed: dict[tuple[int, int], tuple[int, bool]] = {}
 
 
@@ -690,15 +690,15 @@ def radar_open(body: RadarOpenIn, user: User, conn: Conn) -> RadarOpenOut:
             continue
         d = geo.distance_m(me["lat"], me["lon"], r["lat"], r["lon"])
         last, was_boosted = _radar_pushed.get((user, r["id"]), (0, False))
-        if t - last < config.RADAR_WAKE_EVERY_S and (was_boosted or d >= config.NEAR_M):
+        if t - last < config.RADAR_WAKE_EVERY_S and (was_boosted or d >= config.RADAR_BOOST_M):
             continue
-        if d < config.NEAR_M:
+        if d < config.RADAR_BOOST_M:
             out.boosted.append(r["id"])
         elif d < config.RADAR_FAR_M:
             out.woken.append(r["id"])
         else:
             continue
-        _radar_pushed[(user, r["id"])] = (t, d < config.NEAR_M)
+        _radar_pushed[(user, r["id"])] = (t, d < config.RADAR_BOOST_M)
     push.radar(out.boosted, t + config.RADAR_BOOST_S)
     push.wake(out.woken)
     return out
@@ -1043,7 +1043,7 @@ def location(body: LocationIn, user: User, conn: Conn) -> LocationOut:
         mode=d.mode,
         fence=FenceOut(lat=body.lat, lon=body.lon, radius_m=round(d.radius, 1)) if d.radius else None,
         interval_s=d.interval_s,
-        high_accuracy=d.high_accuracy or d.mode == fence.CLOSE or prox.precise,
+        high_accuracy=d.high_accuracy or prox.precise,  # CLOSE too: wifi is enough unless a radar is open
         alerts=[AlertOut(friend_id=a.about, name=names[a.about], distance_m=round(a.distance_m), kind=a.kind,
                          threshold_m=a.threshold_m) for a in alerts if a.to == user],
     )

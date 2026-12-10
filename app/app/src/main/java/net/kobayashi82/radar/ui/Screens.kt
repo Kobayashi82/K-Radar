@@ -561,7 +561,7 @@ private fun LocationStatus(ui: UiState) {
     val sent = ui.sentAt
     val (text, bad) = when {
         ui.locationProblem != null -> ui.locationProblem to true
-        sent != null && now - sent > 20 * 60_000L && ui.mode != "FENCE" -> "Tu ubicación no sale desde ${formatAgo(sent / 1000, now)}" to true
+        sent != null && now - sent > 45 * 60_000L && ui.mode != "FENCE" -> "Tu ubicación no sale desde ${formatAgo(sent / 1000, now)}" to true
         now < ui.tracker.othersUntil -> "Alguien te tiene en su radar" to false
         else -> return
     }

@@ -25,12 +25,10 @@ def check_invariant(states: dict[int, State], pending: set[int], rules: list[fen
     for i, a in enumerate(ids):
         for b in ids[i + 1:]:
             sa, sb = states[a], states[b]
-            if FENCE not in (sa.mode, sb.mode):
-                continue
-            if (sa.mode == FENCE and a in pending) or (sb.mode == FENCE and b in pending):
+            if sa.mode != FENCE or sb.mode != FENCE or a in pending or b in pending:
                 continue
             edges = None if rules is None else fence.edges_of(a, rules).get(b, ())
-            assert fence.holds(sa, sb, P, edges), (sa, sb, fence.slack(sa, sb, P, edges))
+            assert fence.holds(sa, sb, P, edges), (sa, sb, fence.share(sa, sb, P, edges))
 
 
 # ── modes ────────────────────────────────────────────────────────────
@@ -43,11 +41,20 @@ def test_alone_gets_a_big_fence():
 
 def test_modes_by_distance():
     me = State(1, *MALAGA, 10, NEAR)
-    for dist, mode in ((100, CLOSE), (600, NEAR)):
+    for dist, mode in ((100, CLOSE), (400, NEAR)):
         friend = State(2, *offset(*MALAGA, dist, 0), 10, NEAR)
         d = fence.decide(me, [friend])
-        assert d.mode == mode and d.radius is None
+        assert d.mode == mode and d.radius is None and not d.high_accuracy
         assert d.interval_s == P.interval(mode)
+
+
+@pytest.mark.parametrize("dist", [600, 2100, 3900, 6000])
+def test_beyond_near_m_always_a_fence(dist):
+    # -- What kept everyone in NEAR all day (2026-12-10): friends a few km away, also in NEAR
+    me = State(1, *MALAGA, 20, NEAR)
+    friends = [State(2, *offset(*MALAGA, dist, 0), 20, NEAR), State(3, *offset(*MALAGA, dist + 600, 300), 20, NEAR)]
+    d = fence.decide(me, friends)
+    assert d.mode == FENCE and P.fence_min <= d.radius and not d.high_accuracy
 
 
 def test_london_fence_is_large():
@@ -57,11 +64,13 @@ def test_london_fence_is_large():
     assert d.radius > 80_000
 
 
-def test_poor_accuracy_asks_for_gps():
-    me = State(1, *MALAGA, 1500, NEAR)
-    friend = State(2, *offset(*MALAGA, 7000, 0), 30, NEAR)
-    d = fence.decide(me, [friend])
+def test_rough_fix_asks_for_one_gps_fix():
+    friend = State(2, *offset(*MALAGA, 2000, 0), 30, FENCE, 300)
+    d = fence.decide(State(1, *MALAGA, 1500, NEAR), [friend])
     assert d.mode == NEAR and d.high_accuracy and d.interval_s == P.retry_high_accuracy_s
+    # -- A wifi one rougher than GOOD_ACCURACY but smaller than its fence: fine
+    d = fence.decide(State(1, *MALAGA, 80, NEAR), [friend])
+    assert d.mode == FENCE and not d.high_accuracy
 
 
 def test_coming_close_wakes_friend_in_fence():
@@ -70,7 +79,10 @@ def test_coming_close_wakes_friend_in_fence():
     assert friend.mode == FENCE
     fs = friend.state(2, *friend_pos, 20)
     d = fence.decide(State(1, *offset(*friend_pos, -800, 0), 20, NEAR), [fs])
-    assert d.mode == NEAR and d.wake == [2]
+    assert d.mode == FENCE and d.wake == [2]
+    # -- Woken, it shrinks to its share, and wakes nobody back
+    d2 = fence.decide(State(2, *friend_pos, 20, NEAR), [d.state(1, *offset(*friend_pos, -800, 0), 20)])
+    assert d2.mode == FENCE and d2.wake == [] and d2.radius == pytest.approx(d.radius)
 
 
 def test_half_of_the_room():
@@ -82,8 +94,7 @@ def test_half_of_the_room():
     db = fence.decide(State(2, *b_pos, 20, NEAR), [sa])
     sb = db.state(2, *b_pos, 20)
     assert fence.holds(sa, sb)
-    room = fence.slack(sa, sb, P)
-    assert db.radius <= room / 2 + 1e-6 or db.radius <= room - sa.radius + 1e-6
+    assert sa.radius + sb.radius <= fence.room(sa, sb) + 1e-6
 
 
 # ── the invariant under random reports ───────────────────────────────

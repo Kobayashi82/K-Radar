@@ -4,7 +4,7 @@
 Phone rules (what the app does, K-Radar.md §5):
 - FENCE: silent until it leaves its geofence; Android reports the exit after a random delay of up to T_LAT. Also a
   heartbeat every HEARTBEAT_S.
-- NEAR / CLOSE: a report every interval.
+- NEAR / CLOSE: a report every interval, only if it moved (MIN_MOVE_M), and the heartbeat anyway.
 - Woken by a push (the server's `wake`): reports after a few seconds.
 """
 
@@ -22,6 +22,8 @@ from k_radar import fence, geo  # noqa: E402
 
 LAT0, LON0 = 36.7213, -4.4214  # Málaga
 M_PER_DEG = 111_320.0
+# -- What the app asks Fused for: no update unless the phone moved this much since the last one (none in a boost)
+MIN_MOVE_M = {fence.NEAR: 50.0, fence.CLOSE: 15.0}
 
 
 def to_latlon(x: float, y: float) -> tuple[float, float]:
@@ -49,6 +51,7 @@ class Phone:
     wake_at: float | None = None
     high_accuracy: bool = False
     reports: int = 0
+    report_xy: tuple[float, float] = (0.0, 0.0)
 
     @property
     def latlon(self) -> tuple[float, float]:
@@ -104,8 +107,8 @@ class World:
     def report(self, ph: Phone) -> None:
         p = self.params
         lat, lon = ph.latlon
-        # -- The fix: precise in CLOSE or when asked, otherwise network-ish; sometimes very rough
-        if ph.mode == fence.CLOSE or ph.high_accuracy:
+        # -- The fix: precise when asked, otherwise network-ish; sometimes very rough
+        if ph.high_accuracy:
             acc = self.rng.uniform(4, 15)
         else:
             acc = self.rng.choice([15, 25, 40, 60, 100, 100, 300, 800])
@@ -127,6 +130,7 @@ class World:
         ph.fence_c = (lat, lon) if d.mode == fence.FENCE else None
         ph.fence_r = d.radius or 0.0
         ph.last_report, ph.exit_at, ph.wake_at = self.t, None, None
+        ph.report_xy = (ph.x, ph.y)
 
         known = {f: self.positions[f] for f in self.friends(ph.id) if f in self.positions}
         prox = fence.proximity(ph.id, (lat, lon, acc), known, self.t, mine, self.armed, self.push, p)
@@ -162,7 +166,9 @@ class World:
                 if self.t - ph.last_report >= p.heartbeat_s:
                     due = True
             elif ph.mode is not None and self.t - ph.last_report >= ph.interval:
-                due = True
+                moved = math.hypot(ph.x - ph.report_xy[0], ph.y - ph.report_xy[1])
+                if ph.high_accuracy or moved >= MIN_MOVE_M.get(ph.mode, 0.0) or self.t - ph.last_report >= p.heartbeat_s:
+                    due = True
             if due:
                 self.report(ph)
 

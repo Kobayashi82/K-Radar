@@ -161,9 +161,18 @@ Todas las rutas (menos registro) con `Authorization: Bearer <token>`.
 
 | `d_min` | Modo | Cómo obtiene posición |
 |---|---|---|
-| > 1 km | `FENCE` | Duerme. Solo despierta al salir de su geocerca. Prioridad `BALANCED_POWER_ACCURACY`. |
-| 300 m – 1 km | `NEAR` | Actualizaciones periódicas cada ~60 s, `BALANCED`. |
-| < 300 m | `CLOSE` | Cada ~10 s, `HIGH_ACCURACY`. Escaneo BLE activo (fase 6). |
+| > 500 m | `FENCE` | Duerme. Solo despierta al salir de su geocerca. Prioridad `BALANCED_POWER_ACCURACY`. |
+| 300 – 500 m | `NEAR` | Cada ~60 s como mucho, `BALANCED` (sin GPS), y solo si se ha movido 50 m. |
+| < 300 m | `CLOSE` | Cada ~10 s como mucho, `BALANCED`, y solo si se ha movido 15 m. Escaneo BLE activo (fase 6). |
+
+GPS (`HIGH_ACCURACY`) solo con el radar abierto (abajo) o cuando el servidor pide una posición buena porque la última
+fue mala (`acc` > 50 m). Un móvil quieto en `NEAR`/`CLOSE` no manda nada salvo el latido.
+
+> **Cambio del 10/12/2026 (app 0.9.3).** Antes `NEAR` empezaba a 1 km, `CLOSE` iba siempre con GPS y las geocercas
+> guardaban el margen `M = 4 km` (abajo). Con amigos en la misma ciudad (a 2–4 km) nadie cabía en una geocerca y todos
+> se quedaban en `NEAR` todo el día, bloqueándose entre sí: en el Poco F2 Pro, K-Radar gastó más que la pantalla
+> (~3 %/h, GPS 3,5 h de 6). Además `CLOSE` enviaba cada 5 s en vez de 10. En el simulador (6 amigos por Málaga, 24 h):
+> de 80–170 envíos por hora a 5–8, con los mismos avisos.
 
 Además, en cualquier modo: **latido** cada 30 min para `last_seen`. El latido manda
 también la última ubicación que ya tenga el sistema (`getLastLocation`, sin encender el
@@ -176,7 +185,21 @@ Así nadie puede gastar la batería del otro ni seguirle con precisión dejando 
 
 ### 5.2 Geocercas dinámicas (modo `FENCE`)
 
-Invariante por cada par (A, B), con `R = 300 m` (radio de aviso):
+**Regla actual (desde 0.9.3).** Por cada par (A, B), con los bordes `e` del par (`R = 300 m`, donde se rearma el aviso,
+y los de sus reglas, fase 7):
+
+```
+hueco(A, B) = min_e |d(A, B) - e| - acc_A - acc_B
+r_A <= max(hueco / 2, 150 m)
+```
+
+Cada uno se queda la mitad del hueco, nunca menos de 150 m. A más de 500 m de todos siempre hay geocerca. Si A se acerca
+y a un amigo X en `FENCE` le sobra radio, se le despierta (push) para que encoja; a quien ya está en 150 m no, para que
+no se despierten el uno al otro sin fin. Un móvil en `NEAR`/`CLOSE` no cuenta: avisa cuando se mueve. **No hay margen
+por latencia**: si Android tarda 2 min en avisar de la salida, el aviso de proximidad puede llegar ese rato tarde (en
+coche). Si la posición es peor que 50 m y que el radio que le tocaría, se pide antes una con GPS (una vez por salida).
+
+**Lo que había antes (hasta 0.9.2), por si se quiere volver:**
 
 ```
 r_A + r_B + acc_A + acc_B + M  <=  d(A, B) - R

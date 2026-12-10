@@ -40,8 +40,9 @@ import org.json.JSONObject
 /**
  * Sends this phone's position the way the server says (K-Radar.md §5): FENCE sleeps inside a geofence and only wakes
  * when Android reports leaving it (plus a heartbeat every 30 min with the last known fix, no GPS); NEAR/CLOSE ask for
- * periodic fixes. A "boost" (someone has the radar open on us, or our own radar with someone within 1 km) means CLOSE
- * until it expires. Lives in the app process; the foreground service keeps it alive.
+ * periodic fixes without GPS, and only once the phone has moved (a still phone sends nothing but the heartbeat). A
+ * "boost" (someone has the radar open on us, or our own radar with someone within 1 km) means fixes with GPS every
+ * 10 s until it expires. Lives in the app process; the foreground service keeps it alive.
  */
 object Tracker {
     data class Status(
@@ -72,7 +73,7 @@ object Tracker {
     private val geofencing by lazy { LocationServices.getGeofencingClient(app) }
     private val mutex = Mutex()
     private var last: LocationResult? = null
-    private var updates: Pair<Int, Long>? = null // (priority, interval ms) requested now
+    private var updates: Triple<Int, Long, Float>? = null // (priority, interval ms, min distance m) requested now
     private var boostEnd: Job? = null
     private var push: PushClient? = null
 
@@ -80,6 +81,9 @@ object Tracker {
     private const val FALLBACK_INTERVAL_MS = 5 * 60_000L
     private const val BOOST_INTERVAL_S = 10
     private const val MAX_PRECISE_ACCURACY_M = 100f
+    /** NEAR/CLOSE without GPS: no update until the phone moves this much (a still phone sends nothing). */
+    private const val NEAR_MIN_MOVE_M = 50f
+    private const val CLOSE_MIN_MOVE_M = 15f
 
     fun init(context: Context) {
         if (::app.isInitialized) return
@@ -179,13 +183,14 @@ object Tracker {
 
     /**
      * A periodic fix not worth sending: Fused hands one over right away whenever the request changes (radar opened or
-     * closed, new mode), right after a report that already went; and with GPS on, a stray fix of hundreds of metres
-     * (indoors, under a roof) would only make the arrow jump, as long as a good one was sent not long ago.
+     * closed, new mode), right after a report that already went, and may hand them faster than asked when another app
+     * uses GPS (CLOSE went out every 5 s instead of 10); and with GPS on, a stray fix of hundreds of metres (indoors,
+     * under a roof) would only make the arrow jump, as long as a good one was sent not long ago.
      */
     private fun skipPeriodic(loc: Location): Boolean {
         val intervalMs = updates?.second ?: return false
         val sinceMs = System.currentTimeMillis() - (_status.value.sentAt ?: 0L)
-        if (sinceMs < intervalMs / 4) return true
+        if (sinceMs < intervalMs * 3 / 4) return true
         val precise = updates?.first == Priority.PRIORITY_HIGH_ACCURACY
         return precise && loc.accuracy > MAX_PRECISE_ACCURACY_M && sinceMs < 3 * intervalMs
     }
@@ -215,9 +220,15 @@ object Tracker {
             boost || r.mode == "NEAR" || r.mode == "CLOSE" -> {
                 removeFence()
                 val interval = if (boost) minOf(r.intervalS, BOOST_INTERVAL_S) else r.intervalS
-                val precise = boost || r.highAccuracy || r.mode == "CLOSE"
+                // -- GPS only with a radar open on us, or when the server asks for one good fix (the last was rough)
+                val precise = boost || r.highAccuracy
+                val minMove = when {
+                    precise -> 0f
+                    r.mode == "CLOSE" -> CLOSE_MIN_MOVE_M
+                    else -> NEAR_MIN_MOVE_M
+                }
                 requestUpdates(if (precise) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY,
-                    interval * 1000L)
+                    interval * 1000L, minMove)
                 _status.update { it.copy(fallback = false) }
             }
             r.mode == "FENCE" && r.fenceLat != null && r.fenceLon != null && r.fenceRadiusM != null -> {
@@ -248,8 +259,8 @@ object Tracker {
             boosting() && System.currentTimeMillis() < s.othersUntil -> "Alguien te tiene en su radar: posición cada 10 s"
             boosting() -> "Tienes el radar abierto con alguien cerca: posición cada 10 s"
             s.mode == "FENCE" -> "Lejos de todos: en reposo hasta salir de tu zona (${formatM(s.fenceRadiusM ?: 0.0)})"
-            s.mode == "NEAR" -> "Hay alguien a pocos km: posición cada ${s.intervalS ?: 60} s"
-            s.mode == "CLOSE" -> "Hay alguien muy cerca: posición cada ${s.intervalS ?: 10} s"
+            s.mode == "NEAR" -> "Hay alguien a menos de 500 m: posición cuando te mueves"
+            s.mode == "CLOSE" -> "Hay alguien muy cerca: posición cuando te mueves"
             else -> "Compartiendo tu ubicación con tus amigos"
         }
     }
@@ -283,14 +294,15 @@ object Tracker {
 
     @SuppressLint("MissingPermission")
     private fun requestUpdates(priority: Int, intervalMs: Long, minDistance: Float = 0f) {
-        if (updates == priority to intervalMs) return
+        val wanted = Triple(priority, intervalMs, minDistance)
+        if (updates == wanted) return
         removeUpdates()
         val request = LocationRequest.Builder(priority, intervalMs)
-            .setMinUpdateIntervalMillis(intervalMs / 2)
+            .setMinUpdateIntervalMillis(intervalMs)
             .setMinUpdateDistanceMeters(minDistance)
             .build()
         runCatching { fused.requestLocationUpdates(request, callback, Looper.getMainLooper()) }
-            .onSuccess { updates = priority to intervalMs }
+            .onSuccess { updates = wanted }
             .onFailure { DiagLog.add("No se pudieron pedir posiciones: ${it.javaClass.simpleName}") }
     }
 
