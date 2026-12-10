@@ -1142,6 +1142,12 @@ def put_settings(body: SettingsIn, user: User, conn: Conn) -> SettingsOut:
     return read_settings(conn, user)
 
 
+# -- The administrator's page (/admin, behind Authelia): it uses the helpers above
+from . import admin  # noqa: E402
+
+app.include_router(admin.router)
+
+
 def run() -> None:
     import uvicorn
 

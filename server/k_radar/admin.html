@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>K-Radar · Administración</title>
+<style>
+  :root { color-scheme: dark; --bg: #12151b; --card: #1b2028; --line: #2a313c; --text: #e6e9ee; --dim: #8d97a6;
+          --accent: #6ec8ff; --danger: #ff8a80; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; color: var(--accent); margin: 32px 0 10px; font-weight: 600; }
+  .sub { color: var(--dim); font-size: 13px; }
+  .bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  input[type=search] { background: var(--card); border: 1px solid var(--line); color: var(--text); border-radius: 8px;
+                       padding: 8px 10px; font: inherit; min-width: 220px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  tr:last-child td { border-bottom: 0; }
+  td.actions { white-space: nowrap; text-align: right; }
+  button { background: transparent; border: 1px solid var(--line); color: var(--text); border-radius: 7px;
+           padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.danger { color: var(--danger); }
+  button.danger:hover { border-color: var(--danger); }
+  button.small { padding: 1px 7px; font-size: 12px; margin-left: 4px; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--line);
+         color: var(--dim); margin-left: 6px; vertical-align: 1px; }
+  .chip { display: inline-block; margin: 1px 4px 1px 0; }
+  .empty { color: var(--dim); padding: 12px; background: var(--card); border-radius: 10px; }
+  #msg { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #2b3340; padding: 10px 16px;
+         border-radius: 10px; display: none; }
+  .code { font-family: ui-monospace, Consolas, monospace; letter-spacing: .08em; }
+  @media (max-width: 640px) { .hide-sm { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="bar" style="justify-content: space-between">
+    <div>
+      <h1>K-Radar · Administración</h1>
+      <div class="sub" id="summary">Cargando…</div>
+    </div>
+    <input type="search" id="q" placeholder="Buscar por nombre">
+  </div>
+
+  <h2>Usuarios</h2>
+  <div class="sub" style="margin-bottom: 8px">«Revocar» borra la cuenta: desaparece de todos los radares, parejas y
+    grupos, y su móvil deja de funcionar. Para volver necesitaría otra invitación.</div>
+  <div id="users"></div>
+
+  <h2>Grupos</h2>
+  <div id="groups"></div>
+
+  <h2>Códigos de invitación pendientes</h2>
+  <div id="invites"></div>
+</main>
+<div id="msg"></div>
+
+<script>
+let S = null;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function ago(ts) {
+  if (!ts) return "—";
+  const s = S.now - ts;
+  if (s < 90) return "ahora";
+  if (s < 3600) return `hace ${Math.round(s / 60)} min`;
+  if (s < 86400 * 2) return `hace ${Math.round(s / 3600)} h`;
+  return `hace ${Math.round(s / 86400)} días`;
+}
+function date(ts) { return new Date(ts * 1000).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" }); }
+function name(id) { const u = S.users.find((u) => u.id === id); return u ? u.name : `#${id}`; }
+function gname(id) { const g = S.groups.find((g) => g.id === id); return g ? g.name : `#${id}`; }
+
+function say(text) {
+  const m = $("msg"); m.textContent = text; m.style.display = "block";
+  clearTimeout(say.t); say.t = setTimeout(() => (m.style.display = "none"), 3500);
+}
+
+async function call(method, path, body) {
+  const r = await fetch("/admin/api" + path, {
+    method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined,
+    credentials: "same-origin",
+  });
+  if (!r.ok) {
+    let d = r.statusText;
+    try { d = (await r.json()).detail || d; } catch (_) {}
+    throw new Error(typeof d === "string" ? d : JSON.stringify(d));
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+async function load() {
+  try { S = await call("GET", "/state"); render(); }
+  catch (e) { $("summary").textContent = "No se pudo cargar: " + e.message; }
+}
+
+async function act(question, method, path, body, done) {
+  if (question && !confirm(question)) return;
+  try { await call(method, path, body); say(done); await load(); }
+  catch (e) { say("Error: " + e.message); }
+}
+
+function render() {
+  const q = $("q").value.trim().toLowerCase();
+  const people = S.users.filter((u) => !u.tracker);
+  $("summary").textContent = `${people.length} personas · ${S.groups.length} grupos · ${S.invites.length} códigos pendientes`;
+
+  const users = S.users.filter((u) => !q || u.name.toLowerCase().includes(q));
+  $("users").innerHTML = users.length === 0 ? '<div class="empty">Nadie.</div>' : `<table>
+    <tr><th>Nombre</th><th class="hide-sm">Entró</th><th>Visto</th><th>Emparejado con</th><th>Grupos</th><th></th></tr>
+    ${users.map((u) => `<tr>
+      <td>${esc(u.name)}${u.tracker ? '<span class="tag">GPS</span>' : ""}${u.ghost ? '<span class="tag">fantasma</span>' : ""}${!u.has_phone && !u.tracker ? '<span class="tag">sin móvil</span>' : ""}</td>
+      <td class="hide-sm">${date(u.created_at)}</td>
+      <td>${ago(u.tracker ? u.position_ts : u.last_seen)}</td>
+      <td>${u.paired_with.map((p) => `<span class="chip">${esc(name(p))}</span>`).join(", ") || "—"}</td>
+      <td>${u.groups.map((g) => `<span class="chip">«${esc(gname(g))}»</span>`).join(" ") || "—"}</td>
+      <td class="actions">
+        <button data-rename="${u.id}">Nombre</button>
+        <button class="danger" data-revoke="${u.id}">Revocar</button>
+      </td></tr>`).join("")}
+  </table>`;
+
+  const groups = S.groups.filter((g) => !q || g.name.toLowerCase().includes(q) || g.members.some((m) => name(m).toLowerCase().includes(q)));
+  $("groups").innerHTML = groups.length === 0 ? '<div class="empty">Ninguno.</div>' : `<table>
+    <tr><th>Grupo</th><th>Creador</th><th>Miembros</th><th></th></tr>
+    ${groups.map((g) => `<tr>
+      <td>«${esc(g.name)}»${g.vehicles ? '<span class="tag">vehículos</span>' : ""}</td>
+      <td>${g.owner_id ? esc(name(g.owner_id)) : "—"}</td>
+      <td>${g.members.map((m) => `<span class="chip">${esc(name(m))}${g.vehicles ? "" : `<button class="small danger" data-out="${g.id}:${m}" title="Sacar del grupo">×</button>`}</span>`).join(" ")}
+        ${g.pending.length ? `<div class="sub">Pendientes: ${g.pending.map((p) => esc(name(p))).join(", ")}</div>` : ""}</td>
+      <td class="actions">${g.vehicles ? "" : `<button class="danger" data-delgroup="${g.id}">Borrar</button>`}</td></tr>`).join("")}
+  </table>`;
+
+  $("invites").innerHTML = S.invites.length === 0 ? '<div class="empty">Ninguno.</div>' : `<table>
+    <tr><th>Código</th><th>De</th><th>Para</th><th>Caduca</th><th></th></tr>
+    ${S.invites.map((i) => `<tr>
+      <td class="code">${esc(i.code)}</td><td>${esc(name(i.user_id))}</td>
+      <td>${i.group_id ? "«" + esc(gname(i.group_id)) + "»" : "emparejarse"}</td>
+      <td>en ${Math.max(1, Math.round((i.expires_at - S.now) / 60))} min</td>
+      <td class="actions"><button class="danger" data-cancel="${esc(i.code)}">Anular</button></td></tr>`).join("")}
+  </table>`;
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const d = b.dataset;
+  if (d.revoke) {
+    const u = S.users.find((u) => u.id === +d.revoke);
+    act(`¿Revocar a ${u.name}?\n\nSe borra su cuenta: desaparece de todos los radares y grupos, y su móvil deja de funcionar.` +
+        (u.tracker ? "\n\n(Es un GPS: si sigue configurado en el servidor, volverá a aparecer.)" : ""),
+        "DELETE", `/users/${u.id}`, null, `${u.name}: cuenta revocada`);
+  } else if (d.rename) {
+    const u = S.users.find((u) => u.id === +d.rename);
+    const n = prompt(`Nuevo nombre para ${u.name}:`, u.name);
+    if (n && n.trim() && n.trim() !== u.name) act(null, "PUT", `/users/${u.id}`, { name: n.trim() }, "Nombre cambiado");
+  } else if (d.out) {
+    const [g, m] = d.out.split(":").map(Number);
+    act(`¿Sacar a ${name(m)} de «${gname(g)}»?`, "DELETE", `/groups/${g}/members/${m}`, null, `${name(m)} fuera de «${gname(g)}»`);
+  } else if (d.delgroup) {
+    const g = +d.delgroup;
+    act(`¿Borrar el grupo «${gname(g)}»?\n\nSus miembros dejarán de verse por él.`, "DELETE", `/groups/${g}`, null, "Grupo borrado");
+  } else if (d.cancel) {
+    act(`¿Anular el código ${d.cancel}?`, "DELETE", `/invites/${encodeURIComponent(d.cancel)}`, null, "Código anulado");
+  }
+});
+$("q").addEventListener("input", () => S && render());
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>

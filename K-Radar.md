@@ -471,6 +471,19 @@ si es GPS o antenas y la batería. Las credenciales están solo en `/etc/k-radar
   (para «Ver en el mapa»). Y en general: la invitación a un grupo enseña quién está dentro antes de aceptar
   (`member_names` en `/group-requests`).
 
+### Administración
+
+`https://radar.<dominio>/admin` (servidor: `k_radar/admin.py` y `admin.html`), detrás de Authelia: Caddy (KobaNet)
+lo pasa por `forward_auth`, que añade `Remote-User`, y K-Radar solo contesta `/admin` con esa cabecera (en el resto del
+dominio Caddy la quita). No hay lista de administradores en K-Radar: entra quien deje pasar Authelia. Desde la página:
+
+- **Usuarios**: cuándo entraron, cuándo se les vio, con quién están emparejados y en qué grupos. **Revocar** borra la
+  cuenta (de todos los radares, parejas, grupos y avisos; su móvil deja de funcionar; sus grupos pasan al miembro más
+  antiguo y sus GPS se van con él) y avisa a quienes le veían para que rehagan sus geovallas. **Nombre**, para
+  cambiárselo.
+- **Grupos**: sacar a cualquiera o borrar el grupo (no los de vehículos).
+- **Códigos de invitación pendientes**: quién los hizo y para qué; anularlos.
+
 ---
 
 ## 8. Convenciones
