@@ -342,6 +342,8 @@ class TrackerInfo(BaseModel):
     moving: bool
     battery: int | None = None
     speed_kmh: float | None = None
+    lat: float | None = None  # where it is (it is the owner's: the map in its sheet)
+    lon: float | None = None
 
 
 class TrackerIn(BaseModel):
@@ -381,6 +383,7 @@ class GroupOut(BaseModel):
     name: str
     owner_id: int | None
     owner_only: bool  # only the owner may invite
+    vehicles: bool = False  # my trackers' group: only renamed (nobody joins, leaves or deletes it)
     members: list[Member]
     pending: list[Member] = []  # asked to join, not answered yet
 
@@ -403,6 +406,7 @@ class GroupRequestOut(BaseModel):
     group_name: str
     by_name: str
     members: int
+    member_names: list[str] = []  # who is in it: seen before deciding
 
 
 class GroupIn(BaseModel):
@@ -553,6 +557,8 @@ def create_invite(user: User, conn: Conn, body: InviteIn | None = None) -> Invit
             group_id = make_group(conn, user, body.new_group)
         elif group_id is not None:
             g = my_group(conn, group_id, user)
+            if g["vehicles"]:
+                raise HTTPException(403, "the vehicles group is only for vehicles")
             if g["owner_only"] and g["owner_id"] != user:
                 raise HTTPException(403, "only the owner invites to this group")
         code, expires = new_code(conn, "invites", user, group_id)
@@ -629,7 +635,7 @@ def friends(user: User, conn: Conn) -> list[Friend]:
         )
         if r["is_tracker"] is not None:
             f.tracker = TrackerInfo(icon=r["icon"], color=r["color"], watch=bool(r["watch"]), moving=bool(r["moving"]),
-                                    battery=r["battery"], speed_kmh=r["speed_kmh"])
+                                    battery=r["battery"], speed_kmh=r["speed_kmh"], lat=r["lat"], lon=r["lon"])
         # -- A friend in ghost mode: nothing but the name.
         if not r["ghost"]:
             f.last_seen = r["last_seen"]
@@ -810,6 +816,8 @@ def add_members(group_id: int, body: AddMembersIn, user: User, conn: Conn) -> No
     """Asks people I already see to join: each accepts or refuses (they would be seen by everyone in the group)."""
     with db.transaction(conn):
         g = my_group(conn, group_id, user)
+        if g["vehicles"]:
+            raise HTTPException(403, "the vehicles group is only for vehicles")
         if g["owner_only"] and g["owner_id"] != user:
             raise HTTPException(403, "only the owner invites to this group")
         seen = visible(conn, user)
@@ -839,7 +847,13 @@ def group_requests(user: User, conn: Conn) -> list[GroupRequestOut]:
         """,
         (user,),
     ).fetchall()
-    return [GroupRequestOut(**dict(r)) for r in rows]
+    out = []
+    for r in rows:
+        names = [m["name"] for m in conn.execute(
+            "SELECT u.name FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY m.joined_at",
+            (r["group_id"],))]
+        out.append(GroupRequestOut(**dict(r), member_names=names))
+    return out
 
 
 @app.post("/group-requests/{group_id}/accept", status_code=204)
@@ -900,6 +914,7 @@ def groups(user: User, conn: Conn) -> list[GroupOut]:
             )
         ]
         out.append(GroupOut(id=g["id"], name=g["name"], owner_id=g["owner_id"], owner_only=bool(g["owner_only"]),
+                            vehicles=bool(g["vehicles"]),
                             members=members, pending=pending))
     return out
 
@@ -918,8 +933,11 @@ def edit_group(group_id: int, body: GroupIn, user: User, conn: Conn) -> None:
 @app.delete("/groups/{group_id}", status_code=204)
 def delete_group(group_id: int, user: User, conn: Conn) -> None:
     with db.transaction(conn):
-        if my_group(conn, group_id, user)["owner_id"] != user:
+        g = my_group(conn, group_id, user)
+        if g["owner_id"] != user:
             raise HTTPException(403, "only the owner")
+        if g["vehicles"]:
+            raise HTTPException(403, "the vehicles group stays")
         members = set(group_members(conn, group_id))
         before = {u: visible(conn, u) for u in members}
         conn.execute("DELETE FROM groups WHERE id = ?", (group_id,))
@@ -931,6 +949,8 @@ def remove_member(group_id: int, member_id: int, user: User, conn: Conn) -> None
     """Leave (yourself) or, the owner, put someone out. An owner who leaves passes the group on to the oldest member."""
     with db.transaction(conn):
         g = my_group(conn, group_id, user)
+        if g["vehicles"]:
+            raise HTTPException(403, "the vehicles group stays as it is")
         if member_id != user and g["owner_id"] != user:
             raise HTTPException(403, "only the owner")
         members = set(group_members(conn, group_id))

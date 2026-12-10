@@ -709,18 +709,16 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, scale: Scale, onZoom: 
                 val rgt = polar(c, r - 3.dp.toPx(), angle + 6)
                 drawPath(Path().apply { moveTo(tip.x, tip.y); lineTo(l.x, l.y); lineTo(rgt.x, rgt.y); close() }, m.color.copy(alpha = alpha))
             } else {
-                if (!m.stale && m.ageS < 120) {
+                if (m.vehicle == null && !m.stale && m.ageS < 120) {
                     drawCircle(m.color.copy(alpha = 0.35f * (1 - pulse)), 8.dp.toPx() + 14.dp.toPx() * pulse, p)
                 }
-                drawCircle(
+                if (m.vehicle == null) drawCircle(
                     Brush.radialGradient(listOf(m.color.copy(alpha = 0.45f * alpha), Color.Transparent), p, 20.dp.toPx()),
                     20.dp.toPx(), p,
                 )
                 if (m.vehicle != null) {
-                    // -- The car: its silhouette on a disc of the background, ringed in its colour
-                    drawCircle(bg, 12.dp.toPx(), p)
-                    drawCircle(m.color.copy(alpha = alpha), 12.dp.toPx(), p, style = Stroke(1.5.dp.toPx()))
-                    drawVehicle(m.vehicle, p, 17.dp.toPx(), m.color.copy(alpha = alpha), bg)
+                    // -- The car: just its silhouette, in its colour
+                    drawVehicle(m.vehicle, p, 24.dp.toPx(), m.color.copy(alpha = alpha), bg)
                 } else if (m.stale) {
                     drawCircle(m.color.copy(alpha = alpha), 7.dp.toPx(), p, style = Stroke(2.dp.toPx()))
                 } else {

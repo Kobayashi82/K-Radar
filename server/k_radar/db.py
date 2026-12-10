@@ -155,6 +155,10 @@ SCHEMA = [
     );
     CREATE INDEX trackers_owner ON trackers(owner_id);
     """,
+    # -- version 7: a tracker is always in its owner's vehicles group (only renamed: nobody joins, leaves or deletes it)
+    """
+    ALTER TABLE groups ADD COLUMN vehicles INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

@@ -189,7 +189,7 @@ def test_tracker_is_seen_only_by_its_owner(client, monkeypatch):
     f = next(f for f in friends if f["id"] == car)
     assert f["name"] == "Scénic"
     assert f["tracker"] == {"icon": "car", "color": "#E53935", "watch": True, "moving": False, "battery": 30,
-                            "speed_kmh": 0.0}
+                            "speed_kmh": 0.0, "lat": HOME[0], "lon": HOME[1]}
     assert f["last_seen"] == 1_000_000
     assert all(f["tracker"] is None for f in friends if f["id"] != car)
     assert [f["name"] for f in client.get("/friends", headers=auth(dani)).json()] == ["Koba"]
@@ -230,3 +230,33 @@ def test_poll_alerts_owner_when_car_leaves(client, monkeypatch):
     assert sent[-1][1]["t"] == "car" and sent[-1][1]["name"] == "Scénic"
     assert texts and "sin ti" in texts[0]
     assert conn.execute("SELECT accuracy_m FROM positions WHERE user_id <> ?", (koba["user_id"],)).fetchone()[0] == 15
+
+
+def test_tracker_is_always_in_the_vehicles_group(client, monkeypatch):
+    koba = register(client, "Koba", secret=SECRET)
+    code = client.post("/invites", headers=auth(koba)).json()["code"]
+    dani = register(client, "Dani", invite=code)
+    monkeypatch.setattr(config, "TKSTAR_OWNER", koba["user_id"])
+    conn = db.connect()
+    tracker.poll_once(FakeClient(), conn, 1_000_030)
+    tracker.poll_once(FakeClient(), conn, 1_000_090)  # (once)
+    car = conn.execute("SELECT user_id FROM trackers").fetchone()[0]
+    groups = client.get("/groups", headers=auth(koba)).json()
+    assert len(groups) == 1
+    g = groups[0]
+    assert g["name"] == "Vehículos" and g["vehicles"] is True
+    assert [m["id"] for m in g["members"]] == [koba["user_id"], car]
+    f = next(f for f in client.get("/friends", headers=auth(koba)).json() if f["id"] == car)
+    assert f["groups"] == [g["id"]]
+    assert client.get("/groups", headers=auth(dani)).json() == []
+
+    # -- Only renamed: no invites, no new members, nobody leaves or is put out, never deleted
+    gid = g["id"]
+    assert client.put(f"/groups/{gid}", headers=auth(koba), json={"name": "Coches"}).status_code == 204
+    assert client.get("/groups", headers=auth(koba)).json()[0]["name"] == "Coches"
+    assert client.post("/invites", headers=auth(koba), json={"group_id": gid}).status_code == 403
+    r = client.post(f"/groups/{gid}/requests", headers=auth(koba), json={"user_ids": [dani["user_id"]]})
+    assert r.status_code == 403
+    assert client.delete(f"/groups/{gid}/members/{car}", headers=auth(koba)).status_code == 403
+    assert client.delete(f"/groups/{gid}/members/{koba['user_id']}", headers=auth(koba)).status_code == 403
+    assert client.delete(f"/groups/{gid}", headers=auth(koba)).status_code == 403

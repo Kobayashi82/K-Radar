@@ -249,6 +249,25 @@ def ensure(conn: sqlite3.Connection, source: str, owner_id: int, name: str) -> i
     return uid
 
 
+def vehicles_group(conn: sqlite3.Connection, owner_id: int) -> int:
+    """The owner's vehicles group (made the first time, «Vehículos»): every tracker of theirs is in it."""
+    row = conn.execute("SELECT id FROM groups WHERE owner_id = ? AND vehicles = 1", (owner_id,)).fetchone()
+    if row is not None:
+        return row["id"]
+    t = int(time.time())
+    gid = conn.execute("INSERT INTO groups (name, owner_id, owner_only, vehicles, created_at) VALUES (?, ?, 1, 1, ?)",
+                       (config.VEHICLES_GROUP, owner_id, t)).lastrowid
+    conn.execute("INSERT INTO group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)", (gid, owner_id, t))
+    return gid
+
+
+def in_vehicles_group(conn: sqlite3.Connection, uid: int, owner_id: int) -> None:
+    with db.transaction(conn):
+        gid = vehicles_group(conn, owner_id)
+        conn.execute("INSERT OR IGNORE INTO group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)",
+                     (gid, uid, int(time.time())))
+
+
 def ids(conn: sqlite3.Connection) -> set[int]:
     return {r[0] for r in conn.execute("SELECT user_id FROM trackers")}
 
@@ -280,6 +299,7 @@ def poll_once(client: TkStar, conn: sqlite3.Connection, t: int) -> bool:
     """Reads the tracker and runs the watch. True while a check is going on (poll faster)."""
     fix = client.last_fix()
     uid = ensure(conn, f"tkstar:{client.device_id}", config.TKSTAR_OWNER, config.CAR_NAME)
+    in_vehicles_group(conn, uid, config.TKSTAR_OWNER)
     tr = conn.execute("SELECT * FROM trackers WHERE user_id = ?", (uid,)).fetchone()
     w = Watch.load(tr["state"])
     new = fix is not None and fix.ts > (tr["last_fix"] or 0)

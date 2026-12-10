@@ -23,6 +23,7 @@ data class Watch(val kind: String, val distanceM: Double)
 /** Not a person: a GPS (the car), only ever seen by its owner. [watch]: alert if it moves without me. */
 data class TrackerInfo(
     val icon: String, val color: String, val watch: Boolean, val moving: Boolean, val battery: Int?, val speedKmh: Double?,
+    val lat: Double?, val lon: Double?,
 )
 data class Friend(
     val id: Long,
@@ -45,9 +46,11 @@ data class Group(
     val id: Long, val name: String, val ownerId: Long?, val ownerOnly: Boolean, val members: List<Member>,
     /** Asked to join, not answered yet. */
     val pending: List<Member>,
+    /** My vehicles' group: always there, only renamed (nobody joins, leaves or deletes it). */
+    val vehicles: Boolean = false,
 )
 /** Someone asks me to join one of their groups (I'd be seen by everyone there). */
-data class GroupRequest(val groupId: Long, val groupName: String, val byName: String, val members: Int)
+data class GroupRequest(val groupId: Long, val groupName: String, val byName: String, val members: Int, val memberNames: List<String> = emptyList())
 /** One of my alert rules: about [friendId], or everyone in [groupId], or (both null) everyone. */
 data class AlertRule(val id: Long, val friendId: Long?, val groupId: Long?, val kind: String, val distanceM: Double)
 data class BleKey(val friendId: Long, val key: String)
@@ -126,6 +129,7 @@ class Api(private val token: () -> String?) {
                     TrackerInfo(
                         t.getString("icon"), t.getString("color"), t.optBoolean("watch"), t.optBoolean("moving"),
                         if (t.isNull("battery")) null else t.optInt("battery"), t.optDoubleOrNull("speed_kmh"),
+                        t.optDoubleOrNull("lat"), t.optDoubleOrNull("lon"),
                     )
                 },
             )
@@ -151,7 +155,7 @@ class Api(private val token: () -> String?) {
             (0 until m.length()).map { m.getJSONObject(it).let { x -> Member(x.getLong("id"), x.getString("name")) } }
         } ?: emptyList()
         return Group(g.getLong("id"), g.getString("name"), g.optLongOrNull("owner_id"), g.getBoolean("owner_only"),
-            members("members"), members("pending"))
+            members("members"), members("pending"), g.optBoolean("vehicles"))
     }
 
     /** A group with just me: people come in by code or by request ([addMembers]). */
@@ -165,7 +169,10 @@ class Api(private val token: () -> String?) {
     suspend fun groupRequests(): List<GroupRequest> {
         val a = call("GET", "/group-requests") as JSONArray
         return (0 until a.length()).map { i ->
-            a.getJSONObject(i).let { GroupRequest(it.getLong("group_id"), it.getString("group_name"), it.getString("by_name"), it.getInt("members")) }
+            a.getJSONObject(i).let {
+                GroupRequest(it.getLong("group_id"), it.getString("group_name"), it.getString("by_name"), it.getInt("members"),
+                    it.optJSONArray("member_names")?.let { n -> (0 until n.length()).map { k -> n.getString(k) } } ?: emptyList())
+            }
         }
     }
 

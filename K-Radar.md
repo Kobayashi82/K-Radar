@@ -464,6 +464,12 @@ si es GPS o antenas y la batería. Las credenciales están solo en `/etc/k-radar
   si se mueve sin mí», el nombre, el icono y el color. No sale en los avisos de cercanía ni al añadir gente a un grupo,
   y no pone el GPS del móvil en rápido aunque esté a menos de 1 km. El aviso llega por un canal propio («Coche») que
   vibra más; tocarlo abre el mapa.
+- App 0.10.1 (servidor: migración 7): el coche está **siempre en un grupo de vehículos** del dueño («Vehículos», se
+  crea solo y se le puede cambiar el nombre; `groups.vehicles = 1`): nadie entra, sale ni lo borra, y no admite
+  invitaciones. Sale primero en «Personas» y tiene su chip en el radar; **«Todos» es solo gente** (el coche sale con su
+  grupo o elegido él solo). Se dibuja sin círculo ni halo, solo la silueta. `/friends` trae su posición en `tracker`
+  (para «Ver en el mapa»). Y en general: la invitación a un grupo enseña quién está dentro antes de aceptar
+  (`member_names` en `/group-requests`).
 
 ---
 

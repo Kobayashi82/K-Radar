@@ -61,7 +61,7 @@ fun ruleTarget(rule: AlertRule, friends: List<Friend>, groups: List<Group>): Str
 fun ruleWhen(kind: String, distanceM: Double): String =
     "a ${if (kind == "far") "más" else "menos"} de ${formatDistance(distanceM)}"
 
-fun canInvite(group: Group, myId: Long) = !group.ownerOnly || group.ownerId == myId
+fun canInvite(group: Group, myId: Long) = !group.vehicles && (!group.ownerOnly || group.ownerId == myId)
 
 // ── invites ──────────────────────────────────────────────────────────
 
@@ -305,6 +305,7 @@ fun RuleDialog(
     onSave: (Long?, Long?, String, Double) -> Unit, onClose: () -> Unit,
 ) {
     @Suppress("NAME_SHADOWING") val friends = friends.filter { it.tracker == null } // the car has its own alert
+    @Suppress("NAME_SHADOWING") val groups = groups.filter { !it.vehicles }
     var target by remember { mutableStateOf(initial) }
     var kind by rememberSaveable { mutableStateOf("near") }
     var distance by rememberSaveable { mutableStateOf(500.0) }
@@ -393,15 +394,16 @@ fun GroupDialog(
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 Text(
-                    "Todos los del grupo os veis entre vosotros. Nadie de fuera ve el grupo.",
+                    if (g.vehicles) "Tus vehículos. Solo los ves tú; el grupo siempre está, solo se le cambia el nombre."
+                    else "Todos los del grupo os veis entre vosotros. Nadie de fuera ve el grupo.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
-                g.members.forEach { m ->
+                g.members.filter { !g.vehicles || it.id != myId }.forEach { m ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         val tags = listOfNotNull(if (m.id == myId) "tú" else null, if (m.id == g.ownerId) "lo creó" else null)
                         Text(m.name + if (tags.isEmpty()) "" else " (${tags.joinToString(", ")})", Modifier.weight(1f).padding(vertical = 8.dp))
-                        if (owner && m.id != myId) {
+                        if (owner && m.id != myId && !g.vehicles) {
                             TextButton(enabled = !busy, onClick = { confirm = "echar:${m.id}" }) { Text("Sacar") }
                         }
                     }
@@ -412,7 +414,7 @@ fun GroupDialog(
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 }
-                if (owner) {
+                if (owner && !g.vehicles) {
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -436,7 +438,7 @@ fun GroupDialog(
                         else TextButton(onClick = { renaming = true }) { Text("Cambiar nombre") }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!g.vehicles) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { confirm = "salir" }) { Text("Salir del grupo", color = MaterialTheme.colorScheme.error) }
                     if (owner) TextButton(onClick = { confirm = "borrar" }) { Text("Borrar", color = MaterialTheme.colorScheme.error) }
                 }

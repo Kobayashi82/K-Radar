@@ -44,7 +44,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import net.kobayashi82.radar.Friend
-import net.kobayashi82.radar.FriendPosition
 
 /** The icons a tracker can have, with their names in the app. */
 val VEHICLE_ICONS = listOf("car" to "Coche", "van" to "Furgoneta", "moto" to "Moto")
@@ -115,15 +114,12 @@ private fun DrawScope.wheels(a: Offset, b: Offset, u: Float, color: Color, hub: 
     }
 }
 
-/** The vehicle in a small round badge (lists and the radar's list). */
+/** The vehicle on its own, in the space of a person's initial (lists). */
 @Composable
 fun VehicleBadge(kind: String, color: Color, modifier: Modifier = Modifier, size: Int = 34, dim: Float = 1f) {
-    val bg = MaterialTheme.colorScheme.surfaceVariant
-    Box(
-        modifier.size(size.dp).background(bg, CircleShape).border(1.5.dp, color.copy(alpha = 0.8f * dim), CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size((size * 0.72f).dp)) {
+    val bg = MaterialTheme.colorScheme.background
+    Box(modifier.size(size.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(size.dp)) {
             drawVehicle(kind, center, this.size.width, color.copy(alpha = dim), bg)
         }
     }
@@ -135,7 +131,7 @@ fun VehicleBadge(kind: String, color: Color, modifier: Modifier = Modifier, size
  */
 @Composable
 fun TrackerDialog(
-    f: Friend, position: FriendPosition?, busy: Boolean,
+    f: Friend, busy: Boolean,
     onEdit: (name: String?, icon: String?, color: String?, watch: Boolean?) -> Unit, onClose: () -> Unit,
 ) {
     val t = f.tracker ?: return
@@ -169,9 +165,9 @@ fun TrackerDialog(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (position != null) {
+                if (t.lat != null && t.lon != null) {
                     TextButton(onClick = {
-                        val uri = Uri.parse("geo:${position.lat},${position.lon}?q=${position.lat},${position.lon}(${Uri.encode(f.name)})")
+                        val uri = Uri.parse("geo:${t.lat},${t.lon}?q=${t.lat},${t.lon}(${Uri.encode(f.name)})")
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                     }) { Text("Ver en el mapa") }
                 }

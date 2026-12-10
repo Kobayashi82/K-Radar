@@ -353,7 +353,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ── radar (K-Radar.md §5.4) ─────────────────────────────────────
 
     private fun idsFor(f: RadarFilter, friends: List<Friend>): Set<Long>? = when (f.kind) {
-        RadarFilter.Kind.All -> null
+        // -- «Todos» is people: the car shows with its group or on its own
+        RadarFilter.Kind.All -> if (friends.none { it.tracker != null }) null
+        else friends.filter { it.tracker == null }.map { it.id }.toSet()
         RadarFilter.Kind.Group -> friends.filter { f.id in it.groups }.map { it.id }.toSet()
         RadarFilter.Kind.Others -> friends.filter { it.groups.isEmpty() }.map { it.id }.toSet()
         RadarFilter.Kind.Person -> setOfNotNull(f.id)

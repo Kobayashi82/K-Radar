@@ -396,7 +396,7 @@ def test_add_people_i_already_see_to_a_group(client, monkeypatch):
     assert names(client, ana) == ["Koba"]
     assert [p["name"] for p in client.get("/groups", headers=auth(koba)).json()[0]["pending"]] == ["Ana", "Luis"]
     reqs = client.get("/group-requests", headers=auth(ana)).json()
-    assert reqs == [{"group_id": gid, "group_name": "Trabajo", "by_name": "Koba", "members": 1}]
+    assert reqs == [{"group_id": gid, "group_name": "Trabajo", "by_name": "Koba", "members": 1, "member_names": ["Koba"]}]
     assert client.post(f"/group-requests/{gid}/accept", headers=auth(ana)).status_code == 204
     assert client.delete(f"/group-requests/{gid}", headers=auth(luis)).status_code == 204
     assert client.post(f"/group-requests/{gid}/accept", headers=auth(luis)).status_code == 404

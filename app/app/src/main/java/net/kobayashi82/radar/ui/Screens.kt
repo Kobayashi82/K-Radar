@@ -198,6 +198,13 @@ fun HomeBanners(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 Text("${r.byName} te añade a «${r.groupName}»", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                if (r.memberNames.isNotEmpty()) {
+                    Text(
+                        "Están: " + r.memberNames.joinToString(", "),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 Text(
                     "Si entras, os veréis los ${r.members + 1} del grupo, también quien no conozcas.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -301,19 +308,10 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                     )
                 }
             }
-            if (vehicles.isNotEmpty() && q.isEmpty()) {
-                item(key = "vehicles-h") {
-                    Text(
-                        if (vehicles.size == 1) "Vehículo" else "Vehículos", style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 4.dp),
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-                items(vehicles, key = { "v-${it.id}" }) { f ->
-                    PersonRow(f, onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
-                }
-            }
-            val sections = ui.groups.map { g -> Triple("g${g.id}", g, people.filter { g.id in it.groups }) } +
+            // -- The vehicles group first (only its vehicles: not me), then the groups of people
+            val sections = ui.groups.sortedByDescending { it.vehicles }.map { g ->
+                Triple("g${g.id}", g, if (g.vehicles) vehicles.filter { g.id in it.groups } else people.filter { g.id in it.groups })
+            } +
                 listOf(Triple("others", null, people.filter { it.groups.isEmpty() }))
             sections.forEach { (key, g, people) ->
                 if (g == null && (people.isEmpty() || ui.groups.isEmpty())) return@forEach
@@ -325,6 +323,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                         title = g?.name ?: "Sin grupo",
                         subtitle = when {
                             g == null -> "Emparejados contigo, fuera de los grupos"
+                            g.vehicles -> if (people.size == 1) "1 vehículo" else "${people.size} vehículos"
                             g.members.size == 1 -> "Solo tú" + if (g.pending.isNotEmpty()) " · ${g.pending.size} pendiente" + (if (g.pending.size > 1) "s" else "") else ""
                             else -> "${g.members.size} personas" + if (g.pending.isNotEmpty()) " · ${g.pending.size} pendiente" + (if (g.pending.size > 1) "s" else "") else ""
                         },
@@ -398,7 +397,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
         val f = ui.friends.firstOrNull { it.id == id }
         if (f == null) friendSheet = null
         else if (f.tracker != null) TrackerDialog(
-            f, ui.radarFriends.firstOrNull { it.id == f.id }, ui.busy,
+            f, ui.busy,
             onEdit = { name, icon, color, watch -> vm.editTracker(f, name, icon, color, watch) },
             onClose = { friendSheet = null },
         )
