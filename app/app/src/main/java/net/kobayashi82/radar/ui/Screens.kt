@@ -506,7 +506,7 @@ private fun UpdateBanner(update: UpdateState, onInstall: () -> Unit) {
     when (update) {
         is UpdateState.Available -> { text = "Hay una versión nueva: ${update.release.version}"; action = true }
         is UpdateState.Downloading -> { text = "Descargando ${update.release.version}…"; progress = update.progress }
-        UpdateState.Installing -> text = "Instalando… (Android te pedirá confirmarlo)"
+        UpdateState.Installing -> { text = "Instalando… (Android te pedirá confirmarlo)"; action = true }
         else -> return
     }
     Card(
@@ -516,7 +516,7 @@ private fun UpdateBanner(update: UpdateState, onInstall: () -> Unit) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(text, Modifier.weight(1f), color = MaterialTheme.colorScheme.onPrimaryContainer)
-                if (action) Button(onClick = onInstall) { Text("Actualizar") }
+                if (action) Button(onClick = onInstall) { Text(if (update == UpdateState.Installing) "Otra vez" else "Actualizar") }
             }
             progress?.let {
                 Spacer(Modifier.height(10.dp))
@@ -704,7 +704,9 @@ private fun SettingsScreen(vm: AppViewModel, ui: UiState, update: UpdateState, o
                     title = "Versión ${BuildConfig.VERSION_NAME}",
                     subtitle = status,
                     trailing = {
-                        if (update is UpdateState.Available) Button(onClick = onInstallUpdate) { Text("Actualizar") }
+                        if (update is UpdateState.Available || update == UpdateState.Installing) {
+                            Button(onClick = onInstallUpdate) { Text("Actualizar") }
+                        }
                         else TextButton(onClick = { vm.checkUpdate(force = true) }) { Text("Buscar") }
                     },
                 )

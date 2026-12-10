@@ -41,6 +41,26 @@ object Updater {
     /** The release being installed: back to «available» if the user cancels the installer. */
     private var installing: Release? = null
 
+    /** The last installer session: abandoned when a new one starts (closing its screen may leave it hanging). */
+    private var lastSession = -1
+
+    /** What «Actualizar» installs: the release on offer, or the one left half-way. */
+    fun pending(): Release? = when (val s = _state.value) {
+        is UpdateState.Available -> s.release
+        UpdateState.Installing -> installing
+        else -> null
+    }
+
+    /**
+     * Back in the app while «installing»: if the installer's screen was closed without an answer (it happens: Android
+     * then never tells us), offer «Actualizar» again instead of waiting forever. If it is really installing, the app is
+     * about to be replaced anyway.
+     */
+    fun resumed() {
+        val release = installing ?: return
+        if (_state.value == UpdateState.Installing) _state.value = UpdateState.Available(release)
+    }
+
     /** Returns the newer release, or null if this one is the latest. Throws if the server can't be reached. */
     suspend fun check(): Release? = withContext(Dispatchers.IO) {
         val c = URL(Config.UPDATE_INFO_URL).openConnection() as HttpURLConnection
@@ -73,6 +93,10 @@ object Updater {
         installing = release
         _state.value = UpdateState.Downloading(release, 0f)
         val installer = app.packageManager.packageInstaller
+        if (lastSession >= 0) {
+            try { installer.abandonSession(lastSession) } catch (_: Exception) {}
+            lastSession = -1
+        }
         var sessionId = -1
         try {
             withContext(Dispatchers.IO) {
@@ -90,6 +114,7 @@ object Updater {
                         }
                     }
                     sessionId = installer.createSession(params)
+                    lastSession = sessionId
                     installer.openSession(sessionId).use { session ->
                         c.inputStream.use { input ->
                             session.openWrite("K-Radar.apk", 0, if (length > 0) length else -1).use { out ->

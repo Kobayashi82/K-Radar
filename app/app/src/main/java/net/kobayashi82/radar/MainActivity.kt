@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        Updater.resumed()
         vm.watchUpdates(true)
         vm.onResume()
     }
@@ -84,7 +85,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startUpdate() {
-        val release = (Updater.state.value as? UpdateState.Available)?.release ?: return
+        val release = Updater.pending() ?: return
         vm.installUpdate(release)
     }
 }
