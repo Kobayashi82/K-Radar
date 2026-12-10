@@ -389,6 +389,11 @@ object Tracker {
             "group" -> if (ageS < 86_400) {
                 Notifications.groupRequest(app, message.optString("group"), message.optString("by"))
             }
+            "car" -> if (ageS < 1800) {
+                Notifications.car(app, message.optString("name"),
+                    if (message.isNull("distance_m")) null else message.optDouble("distance_m"),
+                    message.optDouble("lat"), message.optDouble("lon"))
+            }
             "alert" -> if (ageS < 600) {
                 scope.launch {
                     val name = message.optString("name")

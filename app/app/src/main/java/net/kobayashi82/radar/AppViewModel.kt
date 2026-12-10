@@ -208,6 +208,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadAll()
     }
 
+    /** Name, icon, colour or theft alert of my car (only what is not null changes). */
+    fun editTracker(friend: Friend, name: String? = null, icon: String? = null, color: String? = null, watch: Boolean? = null) = run {
+        api.editTracker(friend.id, name, icon, color, watch)
+        if (watch != null) say(if (watch) "Te avisaré si ${friend.name} se mueve sin ti" else "Vigilancia de ${friend.name} apagada")
+        loadAll()
+    }
+
     // ── groups ──────────────────────────────────────────────────────
 
     fun renameGroup(group: Group, name: String) = run {
@@ -414,7 +421,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 pollRadarOnce()
                 val fix = _ui.value.myFix
-                if (fix != null && _ui.value.radarFriends.any { Geo.distanceM(fix.lat, fix.lon, it.lat, it.lon) < 1000 }) {
+                // -- (not for a tracker: the car parked by the door would keep the GPS on)
+                val trackers = _ui.value.friends.filter { it.tracker != null }.map { it.id }.toSet()
+                if (fix != null && _ui.value.radarFriends.any { it.id !in trackers && Geo.distanceM(fix.lat, fix.lon, it.lat, it.lon) < 1000 }) {
                     Tracker.boost(System.currentTimeMillis() + 75_000, "tu radar")
                 }
                 delay(Config.RADAR_POLL_S * 1000L)

@@ -304,6 +304,7 @@ fun RuleDialog(
     friends: List<Friend>, groups: List<Group>, initial: RuleTarget, busy: Boolean,
     onSave: (Long?, Long?, String, Double) -> Unit, onClose: () -> Unit,
 ) {
+    @Suppress("NAME_SHADOWING") val friends = friends.filter { it.tracker == null } // the car has its own alert
     var target by remember { mutableStateOf(initial) }
     var kind by rememberSaveable { mutableStateOf("near") }
     var distance by rememberSaveable { mutableStateOf(500.0) }
@@ -475,7 +476,7 @@ fun GroupDialog(
 @Composable
 fun AddMembersDialog(g: Group, friends: List<Friend>, busy: Boolean, onAdd: (Set<Long>) -> Unit, onClose: () -> Unit) {
     val inside = g.members.map { it.id }.toSet() + g.pending.map { it.id }
-    val candidates = friends.filter { it.id !in inside }.sortedBy { it.name.lowercase() }
+    val candidates = friends.filter { it.id !in inside && it.tracker == null }.sortedBy { it.name.lowercase() }
     var picked by remember { mutableStateOf(setOf<Long>()) }
     var query by rememberSaveable { mutableStateOf("") }
     AlertDialog(

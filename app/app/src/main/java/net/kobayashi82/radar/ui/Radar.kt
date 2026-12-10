@@ -154,6 +154,8 @@ private data class Mark(
     val ageS: Long,
     /** Heard over Bluetooth now (phase 6): how near, without a direction. */
     val ble: Ble.Reading? = null,
+    /** A tracker (the car): drawn as its vehicle, not as a dot. */
+    val vehicle: String? = null,
 ) {
     /** Near enough that Bluetooth says more than GPS. */
     val byBluetooth get() = ble != null && (directionUnknown || distance < 80)
@@ -197,11 +199,16 @@ fun RadarScreen(vm: AppViewModel, ui: UiState, update: UpdateState, onInstallUpd
     var accepting by rememberSaveable { mutableStateOf(false) }
 
     val allFriends = ui.friends
-    val colorOf = { id: Long -> FRIEND_COLORS[(allFriends.indexOfFirst { it.id == id }.coerceAtLeast(0)) % FRIEND_COLORS.size] }
+    val vehicles = allFriends.mapNotNull { f -> f.tracker?.let { f.id to it } }.toMap()
+    val colorOf = { id: Long ->
+        vehicles[id]?.let { parseColor(it.color) }
+            ?: FRIEND_COLORS[(allFriends.indexOfFirst { it.id == id }.coerceAtLeast(0)) % FRIEND_COLORS.size]
+    }
     val ids = ui.radarIds
     val inFilter = if (ids == null) ui.radarFriends else ui.radarFriends.filter { it.id in ids }
     // -- Everyone in the filter with a position (the list), and those of them not taken off the radar (the dial)
-    val all = if (fix == null) emptyList() else marks(fix, inFilter, colorOf, nowS, ui.ble).sortedBy { it.distance }
+    val all = if (fix == null) emptyList() else marks(fix, inFilter, colorOf, nowS, ui.ble)
+        .map { m -> vehicles[m.friend.id]?.let { m.copy(vehicle = it.icon) } ?: m }.sortedBy { it.distance }
     val list = all.filter { it.friend.id !in ui.radarHidden }
     val hiddenHere = all.filter { it.friend.id in ui.radarHidden }.map { it.friend.id }
     val filter = ui.radarFilter
@@ -500,8 +507,16 @@ private fun MarkRow(m: Mark, heading: Float?, onRadar: Boolean, onToggle: () -> 
         RadarToggle(m.color, onRadar)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(m.friend.name, style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = dim))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(m.friend.name, style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = dim))
+                if (m.vehicle != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Canvas(Modifier.size(width = 22.dp, height = 16.dp)) {
+                        drawVehicle(m.vehicle, center, size.width, m.color.copy(alpha = dim))
+                    }
+                }
+            }
             val where = when {
                 m.byBluetooth -> "Bluetooth: ${m.ble!!.label.lowercase()} (unos ${m.ble.metres.toInt()} m)"
                 m.directionUnknown -> "Muy cerca: el GPS no da la dirección (±${(m.friend.accuracyM).toInt()} m)"
@@ -701,7 +716,12 @@ private fun RadarDial(marks: List<Mark>, heading: Float?, scale: Scale, onZoom: 
                     Brush.radialGradient(listOf(m.color.copy(alpha = 0.45f * alpha), Color.Transparent), p, 20.dp.toPx()),
                     20.dp.toPx(), p,
                 )
-                if (m.stale) {
+                if (m.vehicle != null) {
+                    // -- The car: its silhouette on a disc of the background, ringed in its colour
+                    drawCircle(bg, 12.dp.toPx(), p)
+                    drawCircle(m.color.copy(alpha = alpha), 12.dp.toPx(), p, style = Stroke(1.5.dp.toPx()))
+                    drawVehicle(m.vehicle, p, 17.dp.toPx(), m.color.copy(alpha = alpha), bg)
+                } else if (m.stale) {
                     drawCircle(m.color.copy(alpha = alpha), 7.dp.toPx(), p, style = Stroke(2.dp.toPx()))
                 } else {
                     drawCircle(m.color, 7.dp.toPx(), p)

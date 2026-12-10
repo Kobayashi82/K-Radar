@@ -20,6 +20,10 @@ data class Invite(val code: String, val expiresAt: Long, val groupId: Long? = nu
 data class Joined(val inviterName: String, val groupName: String?)
 /** A rule a friend has about me: they are told when I am nearer ([kind] near) or farther than [distanceM]. */
 data class Watch(val kind: String, val distanceM: Double)
+/** Not a person: a GPS (the car), only ever seen by its owner. [watch]: alert if it moves without me. */
+data class TrackerInfo(
+    val icon: String, val color: String, val watch: Boolean, val moving: Boolean, val battery: Int?, val speedKmh: Double?,
+)
 data class Friend(
     val id: Long,
     val name: String,
@@ -33,6 +37,7 @@ data class Friend(
     val bearingDeg: Double?,
     val positionTs: Long?,
     val accuracyM: Double?,
+    val tracker: TrackerInfo? = null,
 )
 data class Settings(val userId: Long, val name: String, val ghost: Boolean)
 data class Member(val id: Long, val name: String)
@@ -117,6 +122,12 @@ class Api(private val token: () -> String?) {
                 bearingDeg = f.optDoubleOrNull("bearing_deg"),
                 positionTs = f.optLongOrNull("position_ts"),
                 accuracyM = f.optDoubleOrNull("accuracy_m"),
+                tracker = f.optJSONObject("tracker")?.let { t ->
+                    TrackerInfo(
+                        t.getString("icon"), t.getString("color"), t.optBoolean("watch"), t.optBoolean("moving"),
+                        if (t.isNull("battery")) null else t.optInt("battery"), t.optDoubleOrNull("speed_kmh"),
+                    )
+                },
             )
         }
     }
@@ -167,6 +178,16 @@ class Api(private val token: () -> String?) {
         if (name != null) body.put("name", name.trim())
         if (ownerOnly != null) body.put("owner_only", ownerOnly)
         call("PUT", "/groups/$id", body)
+    }
+
+    /** Name, icon (car, van, moto), colour (#RRGGBB) and theft alert of one of my trackers. */
+    suspend fun editTracker(id: Long, name: String? = null, icon: String? = null, color: String? = null, watch: Boolean? = null) {
+        val body = JSONObject()
+        if (name != null) body.put("name", name.trim())
+        if (icon != null) body.put("icon", icon)
+        if (color != null) body.put("color", color)
+        if (watch != null) body.put("watch", watch)
+        call("PUT", "/trackers/$id", body)
     }
 
     suspend fun deleteGroup(id: Long) {

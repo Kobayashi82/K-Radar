@@ -458,6 +458,12 @@ si es GPS o antenas y la batería. Las credenciales están solo en `/etc/k-radar
   avisa (1–6 despertares por viaje); robo con el dueño en casa, aviso a los 3 min (6 si el GPS informa cada 2 min).
 - **Aviso:** push `{"t":"car"}` a la app del dueño y Telegram con `projectai-telegram` de KobaNet
   (`KRADAR_TELEGRAM_CMD`, con una regla de `doas` para el usuario `kradar`), con el enlace al mapa.
+- **App 0.10.0:** el coche se dibuja como su vehículo (coche monovolumen, furgoneta o moto, en su color) en el radar,
+  en la lista del radar y en «Personas», donde tiene su propia sección «Vehículo» encima de los grupos. Su ficha: si
+  está aparcado o en marcha, de cuándo es la posición, la batería del GPS, «Ver en el mapa», el interruptor «Avisarme
+  si se mueve sin mí», el nombre, el icono y el color. No sale en los avisos de cercanía ni al añadir gente a un grupo,
+  y no pone el GPS del móvil en rápido aunque esté a menos de 1 km. El aviso llega por un canal propio («Coche») que
+  vibra más; tocarlo abre el mapa.
 
 ---
 

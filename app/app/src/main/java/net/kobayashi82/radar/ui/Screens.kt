@@ -245,6 +245,9 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
     val q = query.trim().lowercase()
     val match = { f: Friend -> q.isEmpty() || f.name.lowercase().contains(q) }
     val sorted = ui.friends.sortedWith(compareBy(nullsLast()) { it.distanceM })
+    // -- Trackers (the car) in their own section, first: they are not people and are in no group
+    val people = sorted.filter { it.tracker == null }
+    val vehicles = sorted.filter { it.tracker != null }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -298,8 +301,20 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
                     )
                 }
             }
-            val sections = ui.groups.map { g -> Triple("g${g.id}", g, sorted.filter { g.id in it.groups }) } +
-                listOf(Triple("others", null, sorted.filter { it.groups.isEmpty() }))
+            if (vehicles.isNotEmpty() && q.isEmpty()) {
+                item(key = "vehicles-h") {
+                    Text(
+                        if (vehicles.size == 1) "Vehículo" else "Vehículos", style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+                items(vehicles, key = { "v-${it.id}" }) { f ->
+                    PersonRow(f, onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
+                }
+            }
+            val sections = ui.groups.map { g -> Triple("g${g.id}", g, people.filter { g.id in it.groups }) } +
+                listOf(Triple("others", null, people.filter { it.groups.isEmpty() }))
             sections.forEach { (key, g, people) ->
                 if (g == null && (people.isEmpty() || ui.groups.isEmpty())) return@forEach
                 val shown = people.filter(match)
@@ -337,7 +352,7 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
             }
             // -- No groups yet: just everyone
             if (ui.groups.isEmpty()) {
-                items(sorted.filter(match), key = { "all-${it.id}" }) { f ->
+                items(people.filter(match), key = { "all-${it.id}" }) { f ->
                     PersonRow(f, onClick = { vm.setRadarFilter(RadarFilter(RadarFilter.Kind.Person, f.id)) }, onMore = { friendSheet = f.id })
                 }
             }
@@ -382,6 +397,11 @@ private fun PeopleScreen(vm: AppViewModel, ui: UiState) {
     friendSheet?.let { id ->
         val f = ui.friends.firstOrNull { it.id == id }
         if (f == null) friendSheet = null
+        else if (f.tracker != null) TrackerDialog(
+            f, ui.radarFriends.firstOrNull { it.id == f.id }, ui.busy,
+            onEdit = { name, icon, color, watch -> vm.editTracker(f, name, icon, color, watch) },
+            onClose = { friendSheet = null },
+        )
         else FriendDialog(
             f, ui.groups, ui.rules,
             onAddRule = { newRule = RuleTarget(friendId = f.id) },
@@ -443,7 +463,10 @@ private fun PersonRow(f: Friend, onClick: () -> Unit, onMore: () -> Unit) {
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
+        val t = f.tracker
+        if (t != null) {
+            VehicleBadge(t.icon, parseColor(t.color))
+        } else Box(
             Modifier.size(34.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
@@ -463,6 +486,8 @@ private fun PersonRow(f: Friend, onClick: () -> Unit, onMore: () -> Unit) {
                 }
             }
             val where = when {
+                t != null && t.moving -> "En marcha" + (f.distanceM?.let { " · " + formatDistance(it) } ?: "") +
+                    (f.positionTs?.let { " · " + formatAgo(it) } ?: "")
                 f.distanceM != null -> formatDistance(f.distanceM) + (f.bearingDeg?.let { " " + compassPoint(it) } ?: "") +
                     (f.positionTs?.let { " · " + formatAgo(it) } ?: "")
                 f.lastSeen != null -> "Sin ubicación · visto ${formatAgo(f.lastSeen)}"

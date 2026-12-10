@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import net.kobayashi82.radar.MainActivity
 import net.kobayashi82.radar.R
@@ -18,6 +19,7 @@ object Notifications {
     /** The fixed notification's channel: it can be hidden on its own, alerts keep coming (Ajustes → Notificación fija). */
     const val CH_SERVICE = "servicio"
     private const val CH_ALERTS = "avisos"
+    private const val CH_CAR = "coche"
 
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -30,6 +32,13 @@ object Notifications {
         nm.createNotificationChannel(
             NotificationChannel(CH_ALERTS, "Avisos", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Cuando un amigo se acerca o se aleja más de lo que hayas puesto en tus avisos"
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_CAR, "Coche", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Cuando el coche se mueve y tú no estás con él"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 600, 250, 600, 250, 600)
             },
         )
     }
@@ -70,6 +79,26 @@ object Notifications {
             .build()
         val id = 1000 + ((friendId * 31 + thresholdM.toLong() + if (near) 0 else 7) and 0xffff).toInt()
         context.getSystemService(NotificationManager::class.java).notify(id, n)
+    }
+
+    /** «Scénic se está moviendo sin ti»: tapping it opens the map where the car was. */
+    fun car(context: Context, name: String, distanceM: Double?, lat: Double, lon: Double) {
+        val title = if (distanceM == null) "$name se mueve y no sé dónde estás" else "$name se está moviendo sin ti"
+        DiagLog.add("Coche: $title")
+        if (!allowed(context)) return
+        val map = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon(${Uri.encode(name)})"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val tap = PendingIntent.getActivity(context, 2, map, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val text = if (distanceM == null) "Toca para ver dónde está" else "Estás a ${formatDistance(distanceM)}. Toca para verlo en el mapa"
+        val n = Notification.Builder(context, CH_CAR)
+            .setSmallIcon(R.drawable.ic_stat_radar)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(800, n)
     }
 
     /** «Koba te añade a «Trabajo»»: accept or refuse in the app. */
