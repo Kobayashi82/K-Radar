@@ -444,7 +444,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── updates ─────────────────────────────────────────────────────
 
-    /** On start and on resume: at most every few hours, unless [force] (the button in Settings). */
+    private var updateLoop: Job? = null
+
+    /** While the app is in front: a check every [Config.UPDATE_CHECK_EVERY_MS] too, not only on opening it. */
+    fun watchUpdates(on: Boolean) {
+        updateLoop?.cancel()
+        updateLoop = if (!on) null else viewModelScope.launch {
+            while (true) {
+                checkUpdate()
+                delay(Config.UPDATE_CHECK_EVERY_MS)
+            }
+        }
+    }
+
+    /** On opening the app and every so often while open: at most every 15 min, unless [force] (the button in Settings). */
     fun checkUpdate(force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - store.lastUpdateCheck < Config.UPDATE_CHECK_EVERY_MS) return

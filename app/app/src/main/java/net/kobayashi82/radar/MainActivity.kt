@@ -64,13 +64,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        vm.checkUpdate()
+        vm.watchUpdates(true)
         vm.onResume()
     }
 
     override fun onPause() {
         super.onPause()
         vm.stopRadar()
+        vm.watchUpdates(false)
     }
 
     private fun askLocation() {
