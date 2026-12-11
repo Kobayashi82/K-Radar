@@ -845,6 +845,7 @@ def add_members(group_id: int, body: AddMembersIn, user: User, conn: Conn) -> No
 
 @app.get("/group-requests")
 def group_requests(user: User, conn: Conn) -> list[GroupRequestOut]:
+    db.expire_group_requests(conn)
     rows = conn.execute(
         """
         SELECT r.group_id, g.name AS group_name, u.name AS by_name,
@@ -866,6 +867,7 @@ def group_requests(user: User, conn: Conn) -> list[GroupRequestOut]:
 @app.post("/group-requests/{group_id}/accept", status_code=204)
 def accept_request(group_id: int, user: User, conn: Conn) -> None:
     with db.transaction(conn):
+        db.expire_group_requests(conn)
         if conn.execute(
             "DELETE FROM group_requests WHERE group_id = ? AND user_id = ?", (group_id, user)
         ).rowcount == 0:
@@ -898,6 +900,7 @@ def my_group(conn: sqlite3.Connection, group_id: int, user: int) -> sqlite3.Row:
 
 @app.get("/groups")
 def groups(user: User, conn: Conn) -> list[GroupOut]:
+    db.expire_group_requests(conn)
     out = []
     for g in conn.execute(
         "SELECT g.* FROM groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = ? "

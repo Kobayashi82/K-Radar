@@ -95,6 +95,7 @@ class AdminState(BaseModel):
 
 @router.get("/api/state")
 def state(_: Admin, conn: Conn) -> AdminState:
+    db.expire_group_requests(conn)
     pairs: dict[int, list[int]] = {}
     for r in conn.execute("SELECT user_a, user_b FROM pairs"):
         pairs.setdefault(r[0], []).append(r[1])

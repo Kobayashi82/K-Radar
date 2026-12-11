@@ -403,3 +403,16 @@ def test_add_people_i_already_see_to_a_group(client, monkeypatch):
     assert names(client, ana) == ["Koba"]  # Luis refused: Ana and Luis still don't see each other
     group = client.get("/groups", headers=auth(koba)).json()[0]
     assert [m["name"] for m in group["members"]] == ["Koba", "Ana"] and group["pending"] == []
+
+
+def test_group_requests_expire(client, monkeypatch):
+    monkeypatch.setattr(main.push, "send", lambda ids, msg: None)
+    koba = register(client, "Koba", secret=SECRET)
+    ana = register(client, "Ana", invite=invite(client, koba)["code"])
+    gid = client.post("/groups", headers=auth(koba), json={"name": "Trabajo"}).json()["id"]
+    client.post(f"/groups/{gid}/requests", headers=auth(koba), json={"user_ids": [ana["user_id"]]})
+    assert len(client.get("/group-requests", headers=auth(ana)).json()) == 1
+    monkeypatch.setattr(config, "GROUP_REQUEST_TTL_S", -1)  # -- as if a week had gone by
+    assert client.get("/groups", headers=auth(koba)).json()[0]["pending"] == []
+    assert client.get("/group-requests", headers=auth(ana)).json() == []
+    assert client.post(f"/group-requests/{gid}/accept", headers=auth(ana)).status_code == 404

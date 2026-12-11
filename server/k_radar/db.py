@@ -1,6 +1,7 @@
 """SQLite storage (WAL). One short-lived connection per request."""
 
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -185,6 +186,11 @@ def migrate(path: str | None = None) -> None:
             conn.executescript(f"BEGIN; {script}; PRAGMA user_version = {i}; COMMIT;")
     finally:
         conn.close()
+
+
+def expire_group_requests(conn: sqlite3.Connection) -> None:
+    """Drops the requests to join a group older than GROUP_REQUEST_TTL_S (called before reading them)."""
+    conn.execute("DELETE FROM group_requests WHERE created_at <= ?", (int(time.time()) - config.GROUP_REQUEST_TTL_S,))
 
 
 @contextmanager

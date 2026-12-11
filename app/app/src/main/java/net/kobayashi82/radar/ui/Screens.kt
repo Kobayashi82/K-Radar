@@ -129,6 +129,7 @@ private fun RegisterScreen(busy: Boolean, linkCode: String?, onRegister: (String
     var code by rememberSaveable { mutableStateOf("") }
     // -- 5 digits normally; a long code when coming from another phone (or the very first user's secret)
     var long by rememberSaveable { mutableStateOf(false) }
+    val firstUser = long && code.replace("-", "").replace(" ", "").length > 10
     LaunchedEffect(linkCode) {
         if (linkCode != null) {
             code = linkCode
@@ -162,14 +163,24 @@ private fun RegisterScreen(busy: Boolean, linkCode: String?, onRegister: (String
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             )
         } else {
+            // -- Longer than a transfer code: the server's secret (the very first user), a new account that needs a name
+            if (firstUser) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it.take(40) },
+                    label = { Text("Tu nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             OutlinedTextField(
-                value = code, onValueChange = { code = it.trim().uppercase().take(80) },
+                value = code, onValueChange = { code = it.trim().take(80) },
                 label = { Text("Código del móvil antiguo") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "El de Ajustes → «Pasar a otro móvil» en el antiguo: conservas tu nombre, tus amigos y tus grupos.",
+                if (firstUser) "Clave del servidor: se crea una cuenta nueva con este nombre."
+                else "El de Ajustes → «Pasar a otro móvil» en el antiguo: conservas tu nombre, tus amigos y tus grupos.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -178,9 +189,13 @@ private fun RegisterScreen(busy: Boolean, linkCode: String?, onRegister: (String
             Text(if (long) "Tengo un código de invitación" else "¿Vienes de otro móvil?")
         }
         Spacer(Modifier.height(12.dp))
-        val ready = if (long) code.isNotBlank() else code.length == 5 && name.isNotBlank()
+        val ready = when {
+            !long -> code.length == 5 && name.isNotBlank()
+            firstUser -> name.isNotBlank()
+            else -> code.isNotBlank()
+        }
         Button(
-            onClick = { onRegister(if (long) "" else name, code) },
+            onClick = { onRegister(if (!long || firstUser) name else "", code) },
             enabled = !busy && ready,
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) { Text(if (busy) "Entrando…" else "Entrar") }

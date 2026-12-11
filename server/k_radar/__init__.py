@@ -1,3 +1,4 @@
 """K-Radar server."""
 
-__version__ = "0.6.0"
+# -- The repo's version (the N of the "0.0.N: ..." commits) at the last server change: /health shows it
+__version__ = "0.0.46"

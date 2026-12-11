@@ -34,6 +34,8 @@ TRANSFER_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I
 # -- Groups
 GROUP_NAME_MAX: int = 40
 GROUPS_MAX: int = 20  # per user
+# -- A request to join a group nobody answered goes away after this (it was forever before)
+GROUP_REQUEST_TTL_S: int = _env("GROUP_REQUEST_TTL_S", 7 * 86400)
 
 # -- Attempt limits (register and invite accept): failures per window, per IP and per token
 RATE_MAX_FAILURES: int = _env("RATE_MAX_FAILURES", 10)

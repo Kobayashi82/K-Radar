@@ -431,7 +431,8 @@ primera vez que hace falta (tabla aparte, no en `pairs`).
   o meter un código, otro para «Personas» y Ajustes. «Personas»: grupos plegables con su número, filas compactas,
   buscador a partir de 7 personas y «Nuevo grupo». A un grupo se puede **añadir a gente que ya ves**
   (`POST /groups/{id}/requests`): le llega «Koba te añade a «Trabajo»» (push y aviso en la app) y no entra hasta
-  aceptar, porque le verían desconocidos. Como el radar es lo primero que se ve, con la app abierta se piden las
+  aceptar, porque le verían desconocidos; si no contesta en una semana (`GROUP_REQUEST_TTL_S`), la petición
+  caduca. Como el radar es lo primero que se ve, con la app abierta se piden las
   posiciones como con el radar abierto (§5.4): los que estén a menos de 1 km pasan a `CLOSE` mientras tanto.
 
 ### Fase 8 — El GPS del coche como una persona más (y aviso de robo)
